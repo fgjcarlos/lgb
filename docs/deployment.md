@@ -117,3 +117,19 @@ Only when the peer is inside one of these CIDRs does lgb read the forwarding hea
 ## Persistent data and operations
 
 The host directory `LGB_DATA_DIR` is mounted at `/var/lib/lgb` and holds gateway state and the historian. Mosquitto persistence uses `mosquitto-data`. Back up both and test restores before upgrades. `docker compose down` retains data; `down -v` removes the broker volume. Renew external certificates with permissions preserved and recreate the relevant service so replaced files are bind-mounted again. Review [Backup and restore](backup-restore.md) and the [repository security policy](https://github.com/fgjcarlos/lgb/blob/main/SECURITY.md) before production use.
+
+## Retrying a failed image publication
+
+The [Release workflow](https://github.com/fgjcarlos/lgb/blob/main/.github/workflows/release.yml) publishes two independent targets for each `vX.Y.Z` tag: the GitHub Release (archives and checksums) and the container image on GHCR. Use this procedure when the GitHub Release succeeded but the image build or push failed, for example on a registry outage or a failed multi-platform build. The retry rebuilds and pushes only the image; it never deletes, recreates or modifies the GitHub Release, its archives or its checksums.
+
+1. Open **Actions** → **Release** → **Run workflow**.
+2. Select the existing tag `vX.Y.Z` in **Use workflow from**, then run it. The tag is the branch selector for a dispatch: choosing a branch instead publishes nothing, because the `image` job only runs for `refs/tags/v*` and the other jobs only run for tag pushes or pull requests.
+3. Wait for the `image` job to finish. It runs the same QEMU/Buildx setup and the same pinned actions as the release job's image step, with package write access and read-only repository contents.
+
+Verify that the original tag now resolves to both platforms:
+
+```bash
+docker buildx imagetools inspect ghcr.io/fgjcarlos/lgb:vX.Y.Z
+```
+
+The output lists a `linux/amd64` and a `linux/arm64` manifest under `ghcr.io/fgjcarlos/lgb:vX.Y.Z`. Do not create a new tag, and do not delete or re-upload the GitHub Release to recover the image: the retry is independent of it.

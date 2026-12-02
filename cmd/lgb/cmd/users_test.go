@@ -119,8 +119,8 @@ func TestUsersResetPassword_Success(t *testing.T) {
 	if ev.Action != "user.password_reset" {
 		t.Errorf("Action = %q; want %q", ev.Action, "user.password_reset")
 	}
-	if ev.Username != "cli" {
-		t.Errorf("Username = %q; want %q", ev.Username, "cli")
+	if ev.Username != auditActorCLI {
+		t.Errorf("Username = %q; want %q", ev.Username, auditActorCLI)
 	}
 	if ev.TargetID != admin.ID {
 		t.Errorf("TargetID = %d; want %d (admin id)", ev.TargetID, admin.ID)
@@ -236,7 +236,63 @@ func TestUsersResetPassword_Boundary(t *testing.T) {
 		t.Error("admin's password hash changed after a 73-byte rejection")
 	}
 	if events := readAuditEvents(t, dir); len(events) != 1 {
-		t.Errorf("expected no audit event for the rejected reset, got %d: %+v", len(events), events)
+		t.Errorf("expected the rejected reset to leave the audit log at 1 event, got %d: %+v", len(events), events)
+	}
+}
+
+// countingFailReader fails any read and records that it was read at all.
+type countingFailReader struct{ reads int }
+
+func (r *countingFailReader) Read([]byte) (int, error) {
+	r.reads++
+	return 0, errors.New("stdin must not be read")
+}
+
+func TestUsersResetPassword_UnknownUserDoesNotPrompt(t *testing.T) {
+	cfg := testutil.MinimalConfig(t)
+	seedUsers(t, cfg.Gateway.DataDir, map[string]string{"admin": "OldAdminPass123"})
+	d := &Deps{Config: cfg}
+	stdin := &countingFailReader{}
+
+	err := runUsersResetPasswordTo(context.Background(), d, "ghost", stdin, &bytes.Buffer{}, &bytes.Buffer{})
+	if !errors.Is(err, auth.ErrUserNotFound) {
+		t.Fatalf("error = %v; want ErrUserNotFound before any password prompt", err)
+	}
+	if stdin.reads != 0 {
+		t.Errorf("stdin was read %d times; the unknown user must fail before the password prompt", stdin.reads)
+	}
+}
+
+func TestUsersResetPassword_AuditFailure(t *testing.T) {
+	cfg := testutil.MinimalConfig(t)
+	dir := cfg.Gateway.DataDir
+	seedUsers(t, dir, map[string]string{"admin": "OldAdminPass123"})
+	// A directory at the audit path makes OpenAuditLogger fail after the update.
+	if err := os.Mkdir(filepath.Join(dir, "events.jsonl"), 0o755); err != nil {
+		t.Fatalf("create blocking audit path: %v", err)
+	}
+	d := &Deps{Config: cfg}
+	stderr := &bytes.Buffer{}
+
+	err := runUsersResetPasswordTo(context.Background(), d, "admin",
+		strings.NewReader("NewAdminPass456\n"), &bytes.Buffer{}, stderr)
+	if err == nil {
+		t.Fatal("expected error when the audit event cannot be written, got nil")
+	}
+	if !strings.Contains(err.Error(), "password updated") {
+		t.Errorf("error = %v; want it to state that the password was updated", err)
+	}
+	if !strings.Contains(err.Error(), "audit") {
+		t.Errorf("error = %v; want it to name the missing audit event", err)
+	}
+	ctx := context.Background()
+	store, openErr := auth.OpenUserStore(ctx, filepath.Join(dir, "users.db"))
+	if openErr != nil {
+		t.Fatalf("reopen user store: %v", openErr)
+	}
+	defer store.Close()
+	if _, authErr := store.Authenticate(ctx, "admin", "NewAdminPass456"); authErr != nil {
+		t.Errorf("the password update should still have been applied: %v", authErr)
 	}
 }
 

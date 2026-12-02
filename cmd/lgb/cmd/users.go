@@ -43,28 +43,16 @@ func newUsersResetPasswordCmd(d *Deps) *cobra.Command {
 	}
 }
 
+// auditActorCLI is the audit username for user changes made from the CLI.
+const auditActorCLI = "cli"
+
 // runUsersResetPasswordTo validates and applies a new password for one user and
 // writes an audit event. The password is read from stdin (hidden prompt on a
 // TTY, one line otherwise) and never from arguments or flags.
 func runUsersResetPasswordTo(ctx context.Context, d *Deps, username string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if stdout == nil {
-		stdout = os.Stdout
-	}
-	if stderr == nil {
-		stderr = os.Stderr
-	}
-
 	cfg := d.Config
 	if cfg == nil {
 		return fmt.Errorf("users: config not loaded")
-	}
-
-	password, err := readNewPassword(stdin, stderr)
-	if err != nil {
-		return err
-	}
-	if err := auth.ValidatePassword(password); err != nil {
-		return fmt.Errorf("users: reset password for %q: %w", username, err)
 	}
 
 	resolvedPath, err := datadir.Resolve(cfg, d.DataDir)
@@ -90,22 +78,33 @@ func runUsersResetPasswordTo(ctx context.Context, d *Deps, username string, stdi
 	if err != nil {
 		return fmt.Errorf("users: reset password for %q: %w", username, err)
 	}
+
+	// Read the secret only after the target is known, so a wrong --data-dir,
+	// missing database, or unknown user fails without prompting.
+	password, err := readNewPassword(stdin, stderr)
+	if err != nil {
+		return err
+	}
+	if err := auth.ValidatePassword(password); err != nil {
+		return fmt.Errorf("users: reset password for %q: %w", username, err)
+	}
+
 	if err := store.UpdatePassword(ctx, user.ID, password); err != nil {
 		return fmt.Errorf("users: reset password for %q: %w", username, err)
 	}
 
 	audit, err := auth.OpenAuditLogger(resolvedPath)
 	if err != nil {
-		return fmt.Errorf("users: open audit log: %w", err)
+		return fmt.Errorf("users: password updated for %q, but the audit event could not be written: %w", username, err)
 	}
 	defer audit.Close()
 	if err := audit.Log(auth.AuditEvent{
 		Action:   "user.password_reset",
-		Username: "cli",
+		Username: auditActorCLI,
 		TargetID: user.ID,
 		Detail:   "password reset via CLI (gateway stopped)",
 	}); err != nil {
-		return fmt.Errorf("users: write audit event: %w", err)
+		return fmt.Errorf("users: password updated for %q, but the audit event could not be written: %w", username, err)
 	}
 
 	fmt.Fprintf(stdout, "password updated for %q\n", username)

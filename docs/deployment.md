@@ -99,6 +99,24 @@ curl --fail --show-error --cacert "$LGB_HOME/https/ca.crt" https://localhost:844
 
 For HTTPS hostnames other than localhost, use that hostname in the URL and configure DNS/hosts accordingly. The broker is internal-only; external consumers should use a separately managed secured broker or a reviewed override with firewall restrictions, per-user credentials, TLS, and narrow ACLs. The ACL grants only user `lgb` read/write under `spBv1.0/#`; consumers need separate users and narrow topic rules.
 
+## Resetting a forgotten password
+
+`LGB_AUTH_ADMIN_PASSWORD` is used only while `users.db` is empty. After the first start the persisted hash wins, so changing or regenerating the variable in `.env` has no effect and login keeps failing with `invalid credentials`. Do not delete persisted data to recover an account; reset the password instead.
+
+`lgb users reset-password` updates only the named user's password. Every other user, its role, and the historian are preserved. The password is never passed on the command line: on a terminal it is prompted twice with hidden input, in a pipeline it is read from one line of stdin, and the existing policy still applies (at least 12 characters, at most 72 bytes).
+
+The command writes directly to `users.db`, so the gateway must be stopped first; there is no lock detection.
+
+1. Stop the gateway so nothing else holds the database:
+   `docker compose --env-file "$LGB_HOME/.env" stop lgb`
+   For a native install, use `systemctl stop lgb`.
+2. Run the reset. In Compose, `run` reuses the service's mounts, so the command sees `LGB_DATA_DIR` at `/var/lib/lgb`:
+   `docker compose --env-file "$LGB_HOME/.env" run --rm lgb users reset-password admin --config /etc/lgb/lgb.yaml`
+   For a native install: `lgb users reset-password admin --config /path/to/lgb.yaml`.
+3. Start the gateway again:
+   `docker compose --env-file "$LGB_HOME/.env" up -d`
+4. Sign in with the new password and confirm the other accounts still work. Each reset appends a `user.password_reset` event to `<dataDir>/events.jsonl` with `username: "cli"` and the target user's ID.
+
 ## Behind a reverse proxy
 
 By default lgb trusts nobody: the login rate limit (20 attempts per minute per IP, IPv6 grouped by /64) and audit events use the TCP peer address, and `X-Forwarded-For` / `Forwarded` headers are ignored. Behind nginx, Traefik, or a load balancer every client would then share the proxy's address and its rate-limit bucket.

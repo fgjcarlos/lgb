@@ -14,6 +14,7 @@ require (
 	github.com/knadh/koanf/v2 v2.3.0
 	github.com/spf13/cobra v1.10.0
 	golang.org/x/crypto v0.52.0
+	golang.org/x/term v0.43.0
 	google.golang.org/protobuf v1.36.11
 	modernc.org/sqlite v1.50.1
 )

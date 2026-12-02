@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider, useAuth } from "@/contexts/auth";
+import { apiFetch } from "@/lib/api";
 import { claims, makeToken } from "@/test/jwt";
 
 type Handler = (init: RequestInit | undefined) => Response;
@@ -115,6 +116,57 @@ describe("AuthProvider", () => {
     await waitFor(() => expect(calls()).toContain("GET /api/auth/me"));
 
     await expect(act(() => api.login("mallory", password))).rejects.toThrow(/invalid JWT claims/);
+    expect(screen.getByTestId("user")).toHaveTextContent("anon");
+  });
+
+  it("rejects a 401 login with the server message and never logs out", async () => {
+    routes["POST /api/auth/login"] = () =>
+      json(401, { error: { code: "unauthorized", message: "invalid credentials" } });
+    renderAuth();
+    await waitFor(() => expect(calls()).toContain("GET /api/auth/me"));
+    fetchMock.mockClear();
+
+    // The 401 from /api/auth/login is an expected outcome, not an expired session:
+    // it must surface "invalid credentials" and must not re-enter the logout flow.
+    await expect(act(() => api.login("alice", password))).rejects.toThrow(/^invalid credentials$/);
+    expect(calls()).toEqual(["POST /api/auth/login"]);
+    expect(screen.getByTestId("user")).toHaveTextContent("anon");
+  });
+
+  it("clears local state on a data-endpoint 401 without calling logout", async () => {
+    routes["GET /api/auth/me"] = () =>
+      json(200, {
+        user: { id: 7, username: "alice", role: "operator" },
+        expires_at: "2099-01-01T00:00:00Z",
+      });
+    routes["POST /api/auth/refresh"] = () =>
+      json(200, { token, expires_at: "2099-01-01T00:00:00Z" });
+    routes["GET /api/widgets"] = () =>
+      json(401, { error: { code: "unauthorized", message: "no session" } });
+    renderAuth();
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("alice:operator"));
+    fetchMock.mockClear();
+
+    // The global 401 handler drops the session locally; it must not POST a logout
+    // (that call is itself 401 without a session and used to loop forever, #154).
+    await act(async () => {
+      await expect(apiFetch("/api/widgets")).rejects.toThrow(/^no session$/);
+    });
+    expect(screen.getByTestId("user")).toHaveTextContent("anon");
+    expect(calls()).toEqual(["GET /api/widgets"]);
+  });
+
+  it("a 401 from /api/auth/logout does not re-trigger the logout hook", async () => {
+    renderAuth();
+    await waitFor(() => expect(calls()).toContain("GET /api/auth/me"));
+    await act(() => api.login("alice", password));
+    routes["POST /api/auth/logout"] = () =>
+      json(401, { error: { code: "unauthorized", message: "no session" } });
+    fetchMock.mockClear();
+
+    await act(() => api.logout());
+    // exactly one logout POST — the exempt 401 must not re-enter the hook
+    expect(calls()).toEqual(["POST /api/auth/logout"]);
     expect(screen.getByTestId("user")).toHaveTextContent("anon");
   });
 

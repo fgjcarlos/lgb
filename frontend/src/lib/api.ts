@@ -9,6 +9,11 @@ export class ApiError extends Error {
   }
 }
 
+// A 401 from the auth endpoints is an expected outcome (wrong credentials,
+// already-ended session), so it must not re-enter the global logout hook.
+// Doing so looped POST /api/auth/logout forever (#154).
+const AUTH_EXEMPT_PATHS = new Set(["/api/auth/login", "/api/auth/logout"]);
+
 type LogoutFn = () => void;
 let onUnauthorized: LogoutFn | null = null;
 
@@ -41,27 +46,42 @@ export async function apiFetch<T>(
   });
 
   if (resp.status === 401) {
-    onUnauthorized?.();
-    throw new ApiError(401, "unauthorized", "session expired");
+    const err = await parseApiError(resp, "unauthorized", "session expired");
+    if (!AUTH_EXEMPT_PATHS.has(path)) {
+      onUnauthorized?.();
+    }
+    throw err;
   }
 
   if (!resp.ok) {
-    let code = "request_failed";
-    let message = `request failed with status ${resp.status}`;
-    try {
-      const body = (await resp.json()) as { error?: { code: string; message: string } };
-      if (body.error) {
-        code = body.error.code;
-        message = body.error.message;
-      }
-    } catch {
-      // swallow parse errors; fall back to defaults
-    }
-    throw new ApiError(resp.status, code, message);
+    throw await parseApiError(
+      resp,
+      "request_failed",
+      `request failed with status ${resp.status}`,
+    );
   }
 
   if (resp.status === 204) {
     return undefined as T;
   }
   return (await resp.json()) as T;
+}
+
+async function parseApiError(
+  resp: Response,
+  fallbackCode: string,
+  fallbackMessage: string,
+): Promise<ApiError> {
+  let code = fallbackCode;
+  let message = fallbackMessage;
+  try {
+    const body = (await resp.json()) as { error?: { code: string; message: string } };
+    if (body.error) {
+      code = body.error.code;
+      message = body.error.message;
+    }
+  } catch {
+    // swallow parse errors; fall back to defaults
+  }
+  return new ApiError(resp.status, code, message);
 }

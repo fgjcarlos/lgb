@@ -110,13 +110,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState({ user: null, token: null, expiresAt: null });
   }, [clearRefreshTimer]);
 
+  // The global 401 hook only drops local session state: calling the logout
+  // endpoint here made an expired session re-enter this hook forever (#154).
+  const clearSession = useCallback(() => {
+    clearRefreshTimer();
+    setState({ user: null, token: null, expiresAt: null });
+  }, [clearRefreshTimer]);
+
   // On mount: ask /api/auth/me. If the session cookie is valid, the
   // server returns the user + expires_at; we then issue a fresh JWT via
   // /api/auth/refresh so the WS bootstrap has a token in memory. This
   // works across page reloads because the cookie is HttpOnly and rides
   // along on same-origin XHR automatically.
   useEffect(() => {
-    setAuthLogout(logout);
+    setAuthLogout(clearSession);
     let cancelled = false;
 
     (async () => {
@@ -148,7 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthLogout(null);
       clearRefreshTimer();
     };
-  }, [logout, doRefresh, clearRefreshTimer]);
+  }, [clearSession, doRefresh, clearRefreshTimer]);
 
   const login = useCallback(async (username: string, password: string) => {
     // Login response now still carries the token in JSON for backward

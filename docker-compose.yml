@@ -8,7 +8,7 @@ services:
     restart: unless-stopped
     depends_on:
       mosquitto:
-        condition: service_started
+        condition: service_healthy
     environment:
       LGB_GATEWAY_DATADIR: /var/lib/lgb
       LGB_SERVER_HTTPADDR: ":8080"
@@ -43,7 +43,7 @@ services:
     networks: [backend]
 
   mosquitto:
-    image: eclipse-mosquitto:2
+    image: docker.io/library/eclipse-mosquitto@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
     restart: unless-stopped
     user: "1883:1883"
     volumes:
@@ -55,6 +55,12 @@ services:
       - ${LGB_MQTT_SECRET_DIR:?Set LGB_MQTT_SECRET_DIR}/passwd:/run/mqtt-credentials/passwd:ro
       - mosquitto-data:/mosquitto/data
     networks: [backend]
+    healthcheck:
+      test: [CMD, nc, -z, -w, "1", 127.0.0.1, "8883"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
     # Intentionally no published broker port. External clients must use a
     # separately secured broker or an explicitly firewall-restricted override.
 

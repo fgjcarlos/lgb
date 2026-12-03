@@ -1,0 +1,4 @@
+services:
+  lgb:
+    environment:
+      LGB_AUTH_ADMIN_PASSWORD: !reset null

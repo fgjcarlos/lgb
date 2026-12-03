@@ -28,6 +28,8 @@ LGB_MQTT_SECRET_DIR=/absolute/path/to/.config/lgb/mqtt-secret
 LGB_DATA_DIR=/absolute/path/to/.config/lgb/data
 ```
 
+Keep `LGB_AUTH_ADMIN_PASSWORD` in `$LGB_HOME/.env` for the first start; Compose forwards that interpolated value to LGB. Keep `.env` outside the checkout with mode `0600`. After bootstrap, remove the password entry from `.env`. To ensure the recreated container truly has no password variable (rather than an empty one), use the opt-in `docker/production/no-bootstrap.yml` override for that recreation and all later updates. It uses Compose's `!reset` tag and requires Docker Compose 2.24.0 or newer.
+
 The MQTT identity is intentionally fixed as `lgb`, matching `docker/production/acl`; it is not configurable through an environment variable. Generate a distinct MQTT password and save it in a password manager. Compose consumes it from `mqtt-secret/lgb-password` while Mosquitto consumes its hashed equivalent from `mqtt-secret/passwd`:
 
 ```bash
@@ -62,9 +64,17 @@ install -m 0640 broker.key "$LGB_HOME/mqtt-tls/broker.key"
 cd -
 ```
 
-The certificate must have `subjectAltName` for every HTTPS hostname/IP clients use, and `DNS:mosquitto` because LGB verifies the broker at that Compose hostname. For a real deployment, issue separate HTTPS and broker certificates with only their required SANs. The compose references above need `server.crt`/`server.key` in the HTTPS directory and `ca.crt`/`broker.crt`/`broker.key` in the MQTT TLS directory. The example CA key and signing files stay outside both mounted runtime directories; remove them securely according to your host policy after issuance.
+The certificate must have `subjectAltName` for every HTTPS hostname/IP clients use, and `DNS:mosquitto` because LGB verifies the broker at that Compose hostname. Before starting Compose, require the broker DNS SAN explicitly, then verify its chain and hostname:
 
-The LGB container runs as UID/GID `65532`; Mosquitto runs as `1883:1883`. Read-only file mounts avoid exposing unrelated private files from shared certificate/secret directories. Ensure the LGB process can read the HTTPS key and MQTT password, and Mosquitto can read the broker key and hashed password. A portable group-based setup is:
+```bash
+openssl x509 -in "$LGB_HOME/mqtt-tls/broker.crt" -noout -ext subjectAltName | grep -Eq 'DNS:mosquitto([,[:space:]]|$)' &&
+openssl verify -verify_hostname mosquitto -CAfile "$LGB_HOME/mqtt-tls/ca.crt" -purpose sslserver "$LGB_HOME/mqtt-tls/broker.crt" &&
+openssl verify -verify_hostname localhost -CAfile "$LGB_HOME/https/ca.crt" -purpose sslserver "$LGB_HOME/https/server.crt"
+```
+
+The first command fails closed if the certificate has no SAN or lacks `DNS:mosquitto`, including a CN-only certificate. Do not rely on `openssl verify -verify_hostname` alone for this check: OpenSSL may accept a matching common name when the SAN is absent. Successful chain checks print `OK`. Issue a certificate with the required DNS/IP SAN instead of disabling verification. For production, issue separate HTTPS and broker certificates with only their required SANs. The compose references above need `server.crt`/`server.key` in the HTTPS directory and `ca.crt`/`broker.crt`/`broker.key` in the MQTT TLS directory. The example CA key and signing files stay outside both mounted runtime directories; remove them securely according to your host policy after issuance.
+
+The LGB container runs as UID/GID `65532`; Mosquitto runs as `1883:1883`. The named `mosquitto-data` volume is mounted at `/mosquitto/data` and the broker runs as `1883:1883`, so the volume directory must be writable by that UID/GID; Docker initializes a new named volume from the image directory ownership, while existing volumes retain their ownership. If an existing volume is not writable, correct only that volume's ownership during a maintenance window, without pruning unrelated Docker data. Read-only file mounts avoid exposing unrelated private files from shared certificate/secret directories. Ensure the LGB process can read the HTTPS key and MQTT password, and Mosquitto can read the broker key and hashed password. A portable group-based setup is:
 
 ```bash
 sudo chown 65532:65532 "$LGB_HOME/https/server.key" "$LGB_HOME/mqtt-secret/lgb-password"
@@ -79,9 +89,9 @@ Adjust group ownership/ACLs for your host rather than making private keys or pas
 
 ## First start and bootstrap
 
-On an empty data directory, LGB requires `LGB_AUTH_ADMIN_PASSWORD` (minimum 12 characters, maximum 72 bytes) to create the first admin. Once created, remove the admin password from `.env`; the Compose setting defaults to empty, so existing installations can start without it. Do not delete persisted data to reset credentials. Recreate LGB after removing the bootstrap password so it no longer appears in the container environment.
+On an empty data directory, LGB requires `LGB_AUTH_ADMIN_PASSWORD` (minimum 12 characters, maximum 72 bytes) to create the first admin. Compose reads it from `$LGB_HOME/.env` through the base environment mapping. After the first admin is created, remove the password entry from that file; the `no-bootstrap.yml` override clears the key from the container environment. Do not delete persisted data to reset credentials.
 
-Run from repository root:
+Run from repository root. During `up`, the broker healthcheck verifies that the local TCP listener accepts connections; Compose waits for that healthy state before starting LGB. The healthcheck uses `nc`, which is present in the pinned broker image. It does not validate TLS; run the certificate preflight above before `up`, and rely on LGB's own TLS connection for runtime validation. The broker image is pinned by digest. Update it deliberately by inspecting the official `eclipse-mosquitto:2` tag, confirming the registry's manifest-list digest and supported platforms, then changing the pinned digest and retesting both platforms.
 
 ```bash
 docker compose --env-file "$LGB_HOME/.env" config --quiet
@@ -89,32 +99,35 @@ docker compose --env-file "$LGB_HOME/.env" build lgb
 docker compose --env-file "$LGB_HOME/.env" up -d
 ```
 
-The UI is `https://localhost:8443/`; use a name covered by the HTTPS certificate in production. Check status/logs and verify TLS without disabling certificate checks:
+For the smoke check, keep output to status and error lines; never capture browser storage, cookies, authorization headers, or tokens. Use the UI for both login checks:
 
-```bash
-docker compose --env-file "$LGB_HOME/.env" ps
-docker compose --env-file "$LGB_HOME/.env" logs --tail=100 lgb mosquitto
-curl --fail --show-error --cacert "$LGB_HOME/https/ca.crt" https://localhost:8443/health
-```
+1. Confirm `docker compose --env-file "$LGB_HOME/.env" ps` reports Mosquitto healthy and LGB running; confirm `curl --fail --show-error --cacert "$LGB_HOME/https/ca.crt" https://localhost:8443/health` succeeds.
+2. Open `https://localhost:8443/` in a fresh private/incognito browser session and sign in with the bootstrap admin. Confirm LGB connects to the broker by checking `docker compose --env-file "$LGB_HOME/.env" logs --tail=100 lgb mosquitto` for the LGB MQTT client session and no `x509` error; do not share unredacted logs.
+3. Remove the `LGB_AUTH_ADMIN_PASSWORD` line from `$LGB_HOME/.env`, then recreate only LGB with both Compose files: `docker compose --env-file "$LGB_HOME/.env" -f docker-compose.yml -f docker/production/no-bootstrap.yml up -d --force-recreate lgb`. Open a new private/incognito session and sign in again. Do not reuse the first session; this checks a fresh login rather than a cached session.
+4. Keep using both Compose files for future updates after the password has been removed; otherwise the base configuration interpolates an empty value. For example: `docker compose --env-file "$LGB_HOME/.env" -f docker-compose.yml -f docker/production/no-bootstrap.yml up -d`.
 
-For HTTPS hostnames other than localhost, use that hostname in the URL and configure DNS/hosts accordingly. The broker is internal-only; external consumers should use a separately managed secured broker or a reviewed override with firewall restrictions, per-user credentials, TLS, and narrow ACLs. The ACL grants only user `lgb` read/write under `spBv1.0/#`; consumers need separate users and narrow topic rules.
+For HTTPS hostnames other than localhost, use that hostname in the URL and configure DNS/hosts accordingly. The broker is internal-only; external consumers should use a separately managed secured broker or a reviewed override with firewall restrictions, per-user credentials, TLS, and narrow ACLs. The ACL grants only user `lgb` read/write under the configured Sparkplug group `spBv1.0/lgb-production/#`; keep the ACL in sync if `mqtt.groupID` changes. Consumers need separate users and narrow topic rules.
+
+### Troubleshooting: broker certificate `x509` errors
+
+If LGB logs report that the certificate is not valid for `mosquitto`, confirm the broker certificate has a `DNS:mosquitto` subjectAltName and chains to the mounted MQTT CA. A common cause is a CN-only certificate; the preflight SAN check above rejects it. Correct the certificate and recreate Mosquitto so the new bind-mounted certificate is loaded. Do not disable hostname or CA verification.
 
 ## Resetting a forgotten password
 
-`LGB_AUTH_ADMIN_PASSWORD` is used only while `users.db` is empty. After the first start the persisted hash wins, so changing or regenerating the variable in `.env` has no effect and login keeps failing with `invalid credentials`. Do not delete persisted data to recover an account; reset the password instead.
+`LGB_AUTH_ADMIN_PASSWORD` is used only while `users.db` is empty. After the first start the persisted hash wins, so changing or regenerating the value in `$LGB_HOME/.env` does not reset the password. Do not delete persisted data to recover an account; reset the password instead. If the password entry has already been removed from `.env`, use the opt-in `docker/production/no-bootstrap.yml` override for the Compose commands below; it uses Compose's `!reset` tag to clear the variable from the container environment.
 
 `lgb users reset-password` updates only the named user's password. Every other user, its role, and the historian are preserved. The password is never passed on the command line: on a terminal it is prompted twice with hidden input, in a pipeline it is read from one line of stdin, and the existing policy still applies (at least 12 characters, at most 72 bytes).
 
 The command writes directly to `users.db`, so the gateway must be stopped first; there is no lock detection.
 
 1. Stop the gateway so nothing else holds the database:
-   `docker compose --env-file "$LGB_HOME/.env" stop lgb`
+   `docker compose --env-file "$LGB_HOME/.env" -f docker-compose.yml -f docker/production/no-bootstrap.yml stop lgb`
    For a native install, use `systemctl stop lgb`.
 2. Run the reset. In Compose, `run` reuses the service's mounts, so the command sees `LGB_DATA_DIR` at `/var/lib/lgb`:
-   `docker compose --env-file "$LGB_HOME/.env" run --rm lgb users reset-password admin --config /etc/lgb/lgb.yaml`
+   `docker compose --env-file "$LGB_HOME/.env" -f docker-compose.yml -f docker/production/no-bootstrap.yml run --rm lgb users reset-password admin --config /etc/lgb/lgb.yaml`
    For a native install: `lgb users reset-password admin --config /path/to/lgb.yaml`.
 3. Start the gateway again:
-   `docker compose --env-file "$LGB_HOME/.env" up -d`
+   `docker compose --env-file "$LGB_HOME/.env" -f docker-compose.yml -f docker/production/no-bootstrap.yml up -d`
 4. Sign in with the new password and confirm the other accounts still work. Each reset appends a `user.password_reset` event to `<dataDir>/events.jsonl` with `username: "cli"` and the target user's ID.
 
 ## Behind a reverse proxy
@@ -134,7 +147,7 @@ Only when the peer is inside one of these CIDRs does lgb read the forwarding hea
 
 ## Persistent data and operations
 
-The host directory `LGB_DATA_DIR` is mounted at `/var/lib/lgb` and holds gateway state and the historian. Mosquitto persistence uses `mosquitto-data`. Back up both and test restores before upgrades. `docker compose down` retains data; `down -v` removes the broker volume. Renew external certificates with permissions preserved and recreate the relevant service so replaced files are bind-mounted again. Review [Backup and restore](backup-restore.md) and the [repository security policy](https://github.com/fgjcarlos/lgb/blob/main/SECURITY.md) before production use.
+The host directory `LGB_DATA_DIR` is mounted at `/var/lib/lgb` and holds gateway state and the historian. Mosquitto persistence uses `mosquitto-data`, mounted at `/mosquitto/data` and writable by UID/GID `1883:1883`. Back up both and test restores before upgrades. `docker compose down` retains data; `down -v` removes the broker volume. Renew external certificates with permissions preserved and recreate the relevant service so replaced files are bind-mounted again. Review [Backup and restore](backup-restore.md) and the [repository security policy](https://github.com/fgjcarlos/lgb/blob/main/SECURITY.md) before production use.
 
 ## Retrying a failed image publication
 

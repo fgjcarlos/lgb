@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -12,24 +13,39 @@ import (
 )
 
 func main() {
-	endpoint := os.Getenv("OPCUA_ENDPOINT")
-	if endpoint == "" {
-		endpoint = "opc.tcp://127.0.0.1:4840"
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "opcua-client:", err)
+		os.Exit(1)
 	}
-	// SecurityPolicy#None is suitable only for isolated development without PKI verification.
+}
+
+func run() error {
+	cfg, err := loadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	opts, err := cfg.options()
+	if err != nil {
+		return err
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	client, err := opcua.NewClient(endpoint, opcua.SecurityMode(ua.MessageSecurityModeNone), opcua.SecurityPolicy(ua.SecurityPolicyURINone))
+
+	client, err := opcua.NewClient(cfg.Endpoint, opts...)
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("create client for %q: %w", cfg.Endpoint, err)
 	}
 	if err := client.Connect(ctx); err != nil {
-		panic(err)
+		return fmt.Errorf("connect to %s with security mode %s and policy %s: %w", cfg.Endpoint, cfg.SecurityMode, cfg.SecurityPolicy, err)
 	}
-	defer client.Close(ctx)
+	defer func() {
+		_ = client.Close(ctx)
+	}()
+
 	ns, err := client.NamespaceArray(ctx)
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("read namespace array: %w", err)
 	}
 	index := -1
 	for i, uri := range ns {
@@ -39,15 +55,17 @@ func main() {
 		}
 	}
 	if index < 0 {
-		panic("PLC namespace urn:lgb:plc:Line1 not found; set this URI to the configured PLC name")
+		return errors.New("PLC namespace urn:lgb:plc:Line1 not found; set this URI to the configured PLC name")
 	}
+
 	request := &ua.ReadRequest{MaxAge: 0, TimestampsToReturn: ua.TimestampsToReturnBoth, NodesToRead: []*ua.ReadValueID{{NodeID: ua.NewStringNodeID(uint16(index), "Temperature"), AttributeID: ua.AttributeIDValue}}}
 	response, err := client.Read(ctx, request)
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("read tag: %w", err)
 	}
 	if len(response.Results) == 0 || response.Results[0].Status != ua.StatusOK {
-		panic("tag read failed; check the configured tag name")
+		return errors.New("tag read failed; check the configured tag name")
 	}
 	fmt.Println(response.Results[0].Value.Value())
+	return nil
 }

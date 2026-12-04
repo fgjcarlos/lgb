@@ -11,7 +11,7 @@ MQTT_BROKER=ssl://broker.example.net:8883 MQTT_CA=/etc/lgb/broker-ca.pem \
 MQTT_USER=lgb-metrics MQTT_PASSWORD='...' go run ./examples/grafana
 ```
 
-The HTTP scrape listener binds only to `127.0.0.1:9108` and serves `/metrics`; proxy it securely if Prometheus is remote. The process keeps the latest numeric value for each group, edge node, device, and metric. It exports a stable `lgb_sparkplug_metric` gauge with those identifiers as escaped Prometheus labels; stale series are not removed because this minimal example does not consume birth/death lifecycle messages. The broker URL must be `ssl://hostname[:port]` with no userinfo, and certificates are verified against `MQTT_CA` and the broker hostname; never disable verification in production.
+The HTTP scrape listener binds only to `127.0.0.1:9108` and serves `/metrics` as Prometheus text exposition (`text/plain; version=0.0.4; charset=utf-8`). Output is sorted and stable: label values are escaped per the exposition format and each Sparkplug metric name is sanitised into a valid `lgb_sparkplug_<name>` gauge with `group`, `node`, `device`, and `metric` labels. The process keeps the latest numeric value for each group, edge node, device, and metric, capped at 10000 series so a churning device set cannot grow memory without limit. Values are held as `float64`, so integers above 2^53 are only approximate; UInt64 is decoded unsigned and never exported as a negative number. Subscriptions are replayed from Paho's `OnConnect` handler, so the bridge resumes receiving DDATA after a broker restart without a process restart, and a failed subscribe is logged and retried on the next connect. `DDEATH`/`NDEATH` drop that device's series, `DBIRTH`/`NBIRTH` are acknowledged as liveness only, and all consumed messages use the five-part shape `spBv1.0/<group>/<message type>/<node>/<device>`. The broker URL must be `ssl://hostname[:port]` with no userinfo, and certificates are verified against `MQTT_CA` and the broker hostname; never disable verification in production.
 
 ## Prometheus and Grafana
 
@@ -25,4 +25,4 @@ scrape_configs:
       - targets: ["127.0.0.1:9108"]
 ```
 
-Add a Prometheus datasource in Grafana pointing to Prometheus (commonly `http://localhost:9090` for a local setup, or the secured service URL in a deployment). Query the gauge by metric label, e.g. `lgb_sparkplug_metric{metric="Temperature"}`; narrow by `group`, `node`, and `device` when needed. Protect both services and keep the bridge endpoint local unless intentionally secured.
+Add a Prometheus datasource in Grafana pointing to Prometheus (commonly `http://localhost:9090` for a local setup, or the secured service URL in a deployment). Query the gauge by its sanitised metric name, e.g. `lgb_sparkplug_Temperature`; narrow by `group`, `node`, `device`, or `metric` when needed, and proxy the bridge endpoint securely if Prometheus is remote.

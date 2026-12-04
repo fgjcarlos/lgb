@@ -5,9 +5,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,13 +20,91 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// Sparkplug B datatype enum values, as defined by the Sparkplug specification
+// (Payload.Metric.datatype). Naming them keeps the decode switch readable and
+// makes a mistaken bare integer obvious in review.
+const (
+	spTypeInt8   uint32 = 1
+	spTypeInt16  uint32 = 2
+	spTypeInt32  uint32 = 3
+	spTypeInt64  uint32 = 4
+	spTypeUInt8  uint32 = 5
+	spTypeUInt16 uint32 = 6
+	spTypeUInt32 uint32 = 7
+	spTypeUInt64 uint32 = 8
+	spTypeFloat  uint32 = 9
+	spTypeDouble uint32 = 10
+)
+
+// Sparkplug B message types consumed by the bridge.
+const (
+	msgNBIRTH = "NBIRTH"
+	msgNDEATH = "NDEATH"
+	msgDBIRTH = "DBIRTH"
+	msgDDATA  = "DDATA"
+	msgDDEATH = "DDEATH"
+)
+
+const (
+	// topicNamespace is the fixed Sparkplug B topic prefix.
+	topicNamespace = "spBv1.0"
+	// metricsContentType is the Prometheus text exposition format version 0.0.4.
+	metricsContentType = "text/plain; version=0.0.4; charset=utf-8"
+	// metricPrefix is prepended to every sanitised Sparkplug metric name so the
+	// exported name always starts with a valid Prometheus metric-name character
+	// and stays identifiable.
+	metricPrefix = "lgb_sparkplug_"
+	// defaultMaxSeries bounds the number of series retained in memory so a
+	// churning device set cannot grow the map without limit.
+	defaultMaxSeries = 10000
+)
+
+// subscriptions are the topic filters replayed from the OnConnect handler. The
+// DDATA filter is the bridge's data path; the birth/death filters carry the
+// device lifecycle messages that drop stale series.
+var subscriptions = []string{
+	"spBv1.0/+/DDATA/+/+",
+	"spBv1.0/+/DBIRTH/+/+",
+	"spBv1.0/+/DDEATH/+/+",
+	"spBv1.0/+/NBIRTH/+/+",
+	"spBv1.0/+/NDEATH/+/+",
+}
+
 type sample struct {
 	group, node, device, metric string
 	value                       float64
 }
+
 type samples struct {
 	sync.RWMutex
 	values map[string]sample
+	// max bounds len(values); 0 means defaultMaxSeries.
+	max int
+}
+
+func newSamples(max int) *samples {
+	return &samples{values: map[string]sample{}, max: max}
+}
+
+func (s *samples) limit() int {
+	if s.max <= 0 {
+		return defaultMaxSeries
+	}
+	return s.max
+}
+
+func seriesKey(group, node, device, metric string) string {
+	return strings.Join([]string{group, node, device, metric}, "\x00")
+}
+
+// parseTopic validates the five-part Sparkplug B topic shape
+// spBv1.0/<group>/<message type>/<edge node>/<device>.
+func parseTopic(topic string) ([]string, error) {
+	parts := strings.Split(topic, "/")
+	if len(parts) != 5 || parts[0] != topicNamespace {
+		return nil, fmt.Errorf("unexpected Sparkplug topic %q", topic)
+	}
+	return parts, nil
 }
 
 func brokerAddress(raw string) (*url.URL, error) {
@@ -34,117 +115,255 @@ func brokerAddress(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// numeric decodes a DDATA payload and stores every named, non-null, numeric
+// metric. Datatype 8 (UInt64) is decoded through uint64 so values above
+// math.MaxInt64 stay non-negative; all values are then held as float64, which
+// represents integers above 2^53 only approximately (see the README).
 func numeric(topic string, payload []byte, values *samples) error {
+	parts, err := parseTopic(topic)
+	if err != nil {
+		return err
+	}
+	if parts[2] != msgDDATA {
+		return fmt.Errorf("unexpected Sparkplug topic %q", topic)
+	}
 	var p pb.Payload
 	if err := proto.Unmarshal(payload, &p); err != nil {
 		return err
 	}
-	parts := strings.Split(topic, "/")
-	if len(parts) != 5 || parts[0] != "spBv1.0" || parts[2] != "DDATA" {
-		return fmt.Errorf("unexpected Sparkplug topic %q", topic)
+	values.ingest(parts[1], parts[3], parts[4], p.GetMetrics())
+	return nil
+}
+
+// decodeValue returns the metric's numeric value when its datatype is numeric
+// and its value oneof matches that datatype. A nil datatype, a non-numeric
+// datatype, or a mismatched value type reports false so the metric is skipped.
+func decodeValue(m *pb.Payload_Metric) (float64, bool) {
+	if m.Datatype == nil {
+		return 0, false
 	}
-	values.Lock()
-	defer values.Unlock()
-	for _, m := range p.GetMetrics() {
-		if m.GetName() == "" || m.GetIsNull() {
+	switch *m.Datatype {
+	case spTypeInt8:
+		if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
+			return float64(int8(v.IntValue)), true
+		}
+	case spTypeInt16:
+		if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
+			return float64(int16(v.IntValue)), true
+		}
+	case spTypeInt32:
+		if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
+			return float64(int32(v.IntValue)), true
+		}
+	case spTypeInt64:
+		if v, ok := m.GetValue().(*pb.Payload_Metric_LongValue); ok {
+			return float64(int64(v.LongValue)), true
+		}
+	case spTypeUInt8, spTypeUInt16, spTypeUInt32:
+		if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
+			return float64(v.IntValue), true
+		}
+	case spTypeUInt64:
+		if v, ok := m.GetValue().(*pb.Payload_Metric_LongValue); ok {
+			return float64(v.LongValue), true
+		}
+	case spTypeFloat:
+		if v, ok := m.GetValue().(*pb.Payload_Metric_FloatValue); ok {
+			return float64(v.FloatValue), true
+		}
+	case spTypeDouble:
+		if v, ok := m.GetValue().(*pb.Payload_Metric_DoubleValue); ok {
+			return v.DoubleValue, true
+		}
+	}
+	return 0, false
+}
+
+// ingest stores the numeric metrics of one device, applying the series cap to
+// new keys while still allowing updates to series already retained.
+func (s *samples) ingest(group, node, device string, metrics []*pb.Payload_Metric) {
+	s.Lock()
+	defer s.Unlock()
+	for _, m := range metrics {
+		name := m.GetName()
+		if name == "" || m.GetIsNull() {
 			continue
 		}
-		var n float64
-		if m.Datatype == nil {
+		value, ok := decodeValue(m)
+		if !ok {
 			continue
 		}
-		switch typ := *m.Datatype; typ {
-		case 1:
-			if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
-				n = float64(int8(v.IntValue))
-			} else {
-				continue
-			}
-		case 2:
-			if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
-				n = float64(int16(v.IntValue))
-			} else {
-				continue
-			}
-		case 3:
-			if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
-				n = float64(int32(v.IntValue))
-			} else {
-				continue
-			}
-		case 4:
-			if v, ok := m.GetValue().(*pb.Payload_Metric_LongValue); ok {
-				n = float64(int64(v.LongValue))
-			} else {
-				continue
-			}
-		case 5, 6, 7:
-			if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
-				n = float64(v.IntValue)
-			} else {
-				continue
-			}
-		case 8:
-			if v, ok := m.GetValue().(*pb.Payload_Metric_LongValue); ok {
-				n = float64(v.LongValue)
-			} else {
-				continue
-			}
-		case 9:
-			if v, ok := m.GetValue().(*pb.Payload_Metric_FloatValue); ok {
-				n = float64(v.FloatValue)
-			} else {
-				continue
-			}
-		case 10:
-			if v, ok := m.GetValue().(*pb.Payload_Metric_DoubleValue); ok {
-				n = v.DoubleValue
-			} else {
-				continue
-			}
-		default:
+		key := seriesKey(group, node, device, name)
+		if _, exists := s.values[key]; !exists && len(s.values) >= s.limit() {
 			continue
 		}
-		key := strings.Join([]string{parts[1], parts[3], parts[4], m.GetName()}, "\x00")
-		values.values[key] = sample{parts[1], parts[3], parts[4], m.GetName(), n}
+		s.values[key] = sample{group: group, node: node, device: device, metric: name, value: value}
+	}
+}
+
+// drop removes every series of the given device, used for NDEATH/DDEATH.
+func (s *samples) drop(group, node, device string) {
+	s.Lock()
+	defer s.Unlock()
+	for key, v := range s.values {
+		if v.group == group && v.node == node && v.device == device {
+			delete(s.values, key)
+		}
+	}
+}
+
+// handle dispatches one Sparkplug topic: DDATA carries values, DDEATH/NDEATH
+// drop the device's series, and DBIRTH/NBIRTH only prove liveness. Any other
+// message type is rejected so a misconfigured filter is visible in the log.
+func (s *samples) handle(topic string, payload []byte) error {
+	parts, err := parseTopic(topic)
+	if err != nil {
+		return err
+	}
+	switch parts[2] {
+	case msgDDATA:
+		return numeric(topic, payload, s)
+	case msgDDEATH, msgNDEATH:
+		s.drop(parts[1], parts[3], parts[4])
+	case msgDBIRTH, msgNBIRTH:
+	default:
+		return fmt.Errorf("unexpected Sparkplug message type %q in %q", parts[2], topic)
 	}
 	return nil
+}
+
+// exportName turns any Sparkplug metric name into a valid Prometheus metric
+// name: the metricPrefix guarantees a valid leading character and every
+// character outside [a-zA-Z0-9_:] becomes an underscore.
+func exportName(metric string) string {
+	var b strings.Builder
+	b.WriteString(metricPrefix)
+	for _, r := range metric {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == ':':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
+// escapeLabel applies the Prometheus exposition escaping rules for label
+// values: backslash, double quote and newline.
+func escapeLabel(v string) string {
+	return labelEscaper.Replace(v)
+}
+
+// writeMetrics renders the retained series as Prometheus text exposition. The
+// output is sorted by exported metric name and then by labels so repeated
+// scrapes are stable, and HELP/TYPE lines are emitted once per metric name.
+func (s *samples) writeMetrics(w io.Writer) {
+	s.RLock()
+	list := make([]sample, 0, len(s.values))
+	for _, v := range s.values {
+		list = append(list, v)
+	}
+	s.RUnlock()
+
+	sort.Slice(list, func(i, j int) bool {
+		ni, nj := exportName(list[i].metric), exportName(list[j].metric)
+		if ni != nj {
+			return ni < nj
+		}
+		if list[i].group != list[j].group {
+			return list[i].group < list[j].group
+		}
+		if list[i].node != list[j].node {
+			return list[i].node < list[j].node
+		}
+		if list[i].device != list[j].device {
+			return list[i].device < list[j].device
+		}
+		return list[i].metric < list[j].metric
+	})
+
+	var last string
+	for _, v := range list {
+		name := exportName(v.metric)
+		if name != last {
+			fmt.Fprintf(w, "# HELP %s Latest numeric value published by LGB over Sparkplug B.\n", name)
+			fmt.Fprintf(w, "# TYPE %s gauge\n", name)
+			last = name
+		}
+		fmt.Fprintf(w, "%s{group=\"%s\",node=\"%s\",device=\"%s\",metric=\"%s\"} %s\n",
+			name,
+			escapeLabel(v.group), escapeLabel(v.node), escapeLabel(v.device), escapeLabel(v.metric),
+			strconv.FormatFloat(v.value, 'g', -1, 64))
+	}
+}
+
+// bridge ties the retained series to the MQTT client callbacks.
+type bridge struct {
+	values *samples
+}
+
+// onConnect replays every subscription. Paho calls it after each successful
+// (re)connect, so a broker restart restores the DDATA subscription without a
+// process restart. A failed subscribe is logged and retried on the next
+// connect rather than panicking.
+func (b *bridge) onConnect(c paho.Client) {
+	for _, filter := range subscriptions {
+		if t := c.Subscribe(filter, 0, b.onMessage); !t.Wait() || t.Error() != nil {
+			log.Printf("bridge: subscribe %s: %v", filter, t.Error())
+		}
+	}
+}
+
+func (b *bridge) onMessage(_ paho.Client, m paho.Message) {
+	if err := b.values.handle(m.Topic(), m.Payload()); err != nil {
+		log.Printf("bridge: %v", err)
+	}
+}
+
+func (b *bridge) metrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", metricsContentType)
+	b.values.writeMetrics(w)
 }
 
 func main() {
 	ca, err := os.ReadFile(os.Getenv("MQTT_CA"))
 	if err != nil {
-		panic(err)
+		log.Fatalf("read MQTT_CA: %v", err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ca) {
-		panic("MQTT_CA contains no certificates")
+		log.Fatal("MQTT_CA contains no certificates")
 	}
-	v := &samples{values: map[string]sample{}}
 	broker := os.Getenv("MQTT_BROKER") // e.g. ssl://broker.example:8883
 	if _, err := brokerAddress(broker); err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
-	client := paho.NewClient(paho.NewClientOptions().AddBroker(broker).SetClientID("lgb-prometheus-readonly").SetTLSConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}).SetUsername(os.Getenv("MQTT_USER")).SetPassword(os.Getenv("MQTT_PASSWORD")))
+
+	values := newSamples(defaultMaxSeries)
+	b := &bridge{values: values}
+	opts := paho.NewClientOptions().
+		AddBroker(broker).
+		SetClientID("lgb-prometheus-readonly").
+		SetTLSConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}).
+		SetUsername(os.Getenv("MQTT_USER")).
+		SetPassword(os.Getenv("MQTT_PASSWORD")).
+		SetAutoReconnect(true).
+		SetOnConnectHandler(b.onConnect).
+		SetConnectionLostHandler(func(_ paho.Client, err error) {
+			log.Printf("bridge: MQTT connection lost: %v", err)
+		})
+	client := paho.NewClient(opts)
 	if t := client.Connect(); !t.Wait() || t.Error() != nil {
-		panic(fmt.Sprint("MQTT connect: ", t.Error()))
+		log.Fatalf("MQTT connect: %v", t.Error())
 	}
 	defer client.Disconnect(250)
-	if t := client.Subscribe("spBv1.0/+/DDATA/+/+", 0, func(_ paho.Client, m paho.Message) {
-		if err := numeric(m.Topic(), m.Payload(), v); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-		}
-	}); !t.Wait() || t.Error() != nil {
-		panic(t.Error())
-	}
-	http.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
-		v.RLock()
-		defer v.RUnlock()
-		for _, s := range v.values {
-			fmt.Fprintf(w, "lgb_sparkplug_metric{group=%q,node=%q,device=%q,metric=%q} %s\n", s.group, s.node, s.device, s.metric, strconv.FormatFloat(s.value, 'g', -1, 64))
-		}
-	})
-	if err := http.ListenAndServe("127.0.0.1:9108", nil); err != nil {
-		panic(err)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", b.metrics)
+	if err := http.ListenAndServe("127.0.0.1:9108", mux); err != nil {
+		log.Fatalf("HTTP listener: %v", err)
 	}
 }

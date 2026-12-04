@@ -1,8 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"math"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	paho "github.com/eclipse/paho.mqtt.golang"
 	pb "github.com/fgjcarlos/lgb/internal/sparkplug/pb"
 	"google.golang.org/protobuf/proto"
 )
@@ -34,5 +43,388 @@ func TestNumericNamedSparkplugMetrics(t *testing.T) {
 	}
 	if err := numeric("spBv1.0/Factory/DDATA/LGB/Line1", []byte("invalid protobuf"), v); err == nil {
 		t.Fatal("malformed payload accepted")
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func intValue(v int64) *pb.Payload_Metric_IntValue {
+	return &pb.Payload_Metric_IntValue{IntValue: uint32(v)}
+}
+func longValue(v int64) *pb.Payload_Metric_LongValue {
+	return &pb.Payload_Metric_LongValue{LongValue: uint64(v)}
+}
+
+func marshalPayload(t *testing.T, metrics ...*pb.Payload_Metric) []byte {
+	t.Helper()
+	payload, err := proto.Marshal(&pb.Payload{Metrics: metrics})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	return payload
+}
+
+func TestDecodeValueNumericDatatypes(t *testing.T) {
+	cases := []struct {
+		name   string
+		metric *pb.Payload_Metric
+		want   float64
+		wantOK bool
+	}{
+		{"int8 negative", &pb.Payload_Metric{Datatype: ptr(spTypeInt8), Value: intValue(-12)}, -12, true},
+		{"int16 negative", &pb.Payload_Metric{Datatype: ptr(spTypeInt16), Value: intValue(-3000)}, -3000, true},
+		{"int32 negative", &pb.Payload_Metric{Datatype: ptr(spTypeInt32), Value: intValue(-70000)}, -70000, true},
+		{"int64 negative", &pb.Payload_Metric{Datatype: ptr(spTypeInt64), Value: longValue(-5000000000)}, -5000000000, true},
+		{"uint8", &pb.Payload_Metric{Datatype: ptr(spTypeUInt8), Value: intValue(200)}, 200, true},
+		{"uint16", &pb.Payload_Metric{Datatype: ptr(spTypeUInt16), Value: intValue(60000)}, 60000, true},
+		{"uint32", &pb.Payload_Metric{Datatype: ptr(spTypeUInt32), Value: intValue(4000000000)}, 4000000000, true},
+		{"uint64 above max int64", &pb.Payload_Metric{Datatype: ptr(spTypeUInt64), Value: &pb.Payload_Metric_LongValue{LongValue: math.MaxUint64}}, float64(math.MaxUint64), true},
+		{"float", &pb.Payload_Metric{Datatype: ptr(spTypeFloat), Value: &pb.Payload_Metric_FloatValue{FloatValue: 1.5}}, 1.5, true},
+		{"double", &pb.Payload_Metric{Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 21.5}}, 21.5, true},
+		{"missing datatype", &pb.Payload_Metric{Value: intValue(1)}, 0, false},
+		{"value type mismatched with datatype", &pb.Payload_Metric{Datatype: ptr(spTypeDouble), Value: intValue(1)}, 0, false},
+		{"non-numeric datatype", &pb.Payload_Metric{Datatype: ptr(uint32(11)), Value: &pb.Payload_Metric_BooleanValue{BooleanValue: true}}, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := decodeValue(tc.metric)
+			if ok != tc.wantOK {
+				t.Fatalf("decodeValue ok = %v, want %v", ok, tc.wantOK)
+			}
+			if !tc.wantOK {
+				return
+			}
+			if got != tc.want {
+				t.Fatalf("decodeValue = %v, want %v", got, tc.want)
+			}
+			if tc.metric.GetDatatype() == spTypeUInt64 && got < 0 {
+				t.Fatalf("UInt64 decoded negative: %v", got)
+			}
+		})
+	}
+}
+
+func TestIngestSkipsEmptyNullMissingAndMismatched(t *testing.T) {
+	name := "Temperature"
+	cases := []struct {
+		name   string
+		metric *pb.Payload_Metric
+	}{
+		{"empty name", &pb.Payload_Metric{Name: ptr(""), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}}},
+		{"null value", &pb.Payload_Metric{Name: &name, Datatype: ptr(spTypeDouble), IsNull: ptr(true), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}}},
+		{"missing datatype", &pb.Payload_Metric{Name: &name, Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}}},
+		{"value type mismatched with datatype", &pb.Payload_Metric{Name: &name, Datatype: ptr(spTypeDouble), Value: intValue(1)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newSamples(0)
+			if err := numeric("spBv1.0/g/DDATA/n/d", marshalPayload(t, tc.metric), v); err != nil {
+				t.Fatal(err)
+			}
+			if len(v.values) != 0 {
+				t.Fatalf("stored %d series, want 0", len(v.values))
+			}
+		})
+	}
+}
+
+func TestUInt64AboveMaxInt64ExportsNonNegative(t *testing.T) {
+	v := newSamples(0)
+	payload := marshalPayload(t, &pb.Payload_Metric{
+		Name:     ptr("Counter"),
+		Datatype: ptr(spTypeUInt64),
+		Value:    &pb.Payload_Metric_LongValue{LongValue: math.MaxUint64},
+	})
+	if err := numeric("spBv1.0/g/DDATA/n/d", payload, v); err != nil {
+		t.Fatal(err)
+	}
+	got := v.values[seriesKey("g", "n", "d", "Counter")].value
+	if got < 0 {
+		t.Fatalf("UInt64 above MaxInt64 exported negative: %v", got)
+	}
+	if got != float64(math.MaxUint64) {
+		t.Fatalf("UInt64 = %v, want %v", got, float64(math.MaxUint64))
+	}
+	var buf bytes.Buffer
+	v.writeMetrics(&buf)
+	if strings.Contains(buf.String(), "} -") {
+		t.Fatalf("exposition contains a negative value:\n%s", buf.String())
+	}
+}
+
+func TestTopicValidation(t *testing.T) {
+	payload := marshalPayload(t, &pb.Payload_Metric{Name: ptr("m"), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}})
+	for _, tc := range []struct {
+		name  string
+		topic string
+	}{
+		{"bad prefix", "spBv2.0/g/DDATA/n/d"},
+		{"too few parts", "spBv1.0/g/DDATA/n"},
+		{"too many parts", "spBv1.0/g/DDATA/n/d/extra"},
+		{"wrong message type", "spBv1.0/g/NDATA/n/d"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := numeric(tc.topic, payload, newSamples(0)); err == nil {
+				t.Fatalf("numeric(%q) accepted an invalid topic", tc.topic)
+			}
+			if err := newSamples(0).handle(tc.topic, payload); err == nil {
+				t.Fatalf("handle(%q) accepted an invalid topic", tc.topic)
+			}
+		})
+	}
+}
+
+func TestDeviceLifecycleDropsSeries(t *testing.T) {
+	for _, death := range []string{msgDDEATH, msgNDEATH} {
+		t.Run(death, func(t *testing.T) {
+			v := newSamples(0)
+			a := marshalPayload(t, &pb.Payload_Metric{Name: ptr("a"), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}})
+			b := marshalPayload(t, &pb.Payload_Metric{Name: ptr("b"), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 2}})
+			if err := numeric("spBv1.0/g/DDATA/n1/devA", a, v); err != nil {
+				t.Fatal(err)
+			}
+			if err := numeric("spBv1.0/g/DDATA/n1/devB", b, v); err != nil {
+				t.Fatal(err)
+			}
+			// Births are accepted and leave the retained series untouched.
+			for _, birth := range []string{msgNBIRTH, msgDBIRTH} {
+				if err := v.handle("spBv1.0/g/"+birth+"/n1/devA", nil); err != nil {
+					t.Fatalf("handle(%s): %v", birth, err)
+				}
+			}
+			if len(v.values) != 2 {
+				t.Fatalf("births changed series: len=%d, want 2", len(v.values))
+			}
+			if err := v.handle("spBv1.0/g/"+death+"/n1/devA", nil); err != nil {
+				t.Fatalf("handle(%s): %v", death, err)
+			}
+			if _, ok := v.values[seriesKey("g", "n1", "devA", "a")]; ok {
+				t.Fatalf("%s did not drop devA", death)
+			}
+			if _, ok := v.values[seriesKey("g", "n1", "devB", "b")]; !ok {
+				t.Fatalf("%s dropped an unrelated device", death)
+			}
+		})
+	}
+}
+
+func TestSeriesCapBoundsFlood(t *testing.T) {
+	const max = 7
+	v := newSamples(max)
+	for i := 0; i < 500; i++ {
+		payload := marshalPayload(t, &pb.Payload_Metric{
+			Name:     ptr(fmt.Sprintf("series%d", i)),
+			Datatype: ptr(spTypeUInt64),
+			Value:    &pb.Payload_Metric_LongValue{LongValue: uint64(i)},
+		})
+		topic := fmt.Sprintf("spBv1.0/g/DDATA/n/device%d", i)
+		if err := numeric(topic, payload, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(v.values) != max {
+		t.Fatalf("series count = %d under flood, want cap %d", len(v.values), max)
+	}
+	// Updating a retained series still works once the cap is reached.
+	update := marshalPayload(t, &pb.Payload_Metric{
+		Name:     ptr("series0"),
+		Datatype: ptr(spTypeUInt64),
+		Value:    &pb.Payload_Metric_LongValue{LongValue: 999},
+	})
+	if err := numeric("spBv1.0/g/DDATA/n/device0", update, v); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.values[seriesKey("g", "n", "device0", "series0")].value; got != 999 {
+		t.Fatalf("retained series value = %v, want 999", got)
+	}
+}
+
+func TestExportNameSanitisesAnySparkplugName(t *testing.T) {
+	weird := "Temp \"x\" \\ y\nz.m/s"
+	got := exportName(weird)
+	const want = "lgb_sparkplug_Temp__x____y_z_m_s"
+	if got != want {
+		t.Fatalf("exportName(%q) = %q, want %q", weird, got, want)
+	}
+}
+
+func TestMetricsContentTypeEscapingAndSanitisation(t *testing.T) {
+	v := newSamples(0)
+	v.ingest(`gr\p"q`+"\nx", "n1", `dev"1`, []*pb.Payload_Metric{{
+		Name:     ptr("Temp \"x\" \\ y\nz.m/s"),
+		Datatype: ptr(spTypeDouble),
+		Value:    &pb.Payload_Metric_DoubleValue{DoubleValue: 1.25},
+	}})
+
+	rec := httptest.NewRecorder()
+	(&bridge{values: v}).metrics(rec, httptest.NewRequest("GET", "/metrics", nil))
+
+	if got := rec.Header().Get("Content-Type"); got != metricsContentType {
+		t.Fatalf("Content-Type = %q, want %q", got, metricsContentType)
+	}
+	body := rec.Body.String()
+	const wantSample = `lgb_sparkplug_Temp__x____y_z_m_s{group="gr\\p\"q\nx",node="n1",device="dev\"1",metric="Temp \"x\" \\ y\nz.m/s"} 1.25`
+	if !strings.Contains(body, wantSample) {
+		t.Fatalf("metrics body missing escaped/sanitised sample:\nwant substring: %s\ngot:\n%s", wantSample, body)
+	}
+	if !strings.Contains(body, "# TYPE lgb_sparkplug_Temp__x____y_z_m_s gauge\n") {
+		t.Fatalf("metrics body missing TYPE line:\n%s", body)
+	}
+	if !strings.Contains(body, "# HELP lgb_sparkplug_Temp__x____y_z_m_s ") {
+		t.Fatalf("metrics body missing HELP line:\n%s", body)
+	}
+	// A raw newline inside a label value would split the sample over extra lines.
+	if got := strings.Count(body, "\n"); got != 3 {
+		t.Fatalf("metrics body has %d newlines, want 3:\n%s", got, body)
+	}
+}
+
+func TestMetricsOutputIsSortedAndStable(t *testing.T) {
+	v := newSamples(0)
+	double := func(dst *samples, device, metric string, value float64) {
+		payload := marshalPayload(t, &pb.Payload_Metric{
+			Name:     ptr(metric),
+			Datatype: ptr(spTypeDouble),
+			Value:    &pb.Payload_Metric_DoubleValue{DoubleValue: value},
+		})
+		if err := numeric("spBv1.0/g/DDATA/n1/"+device, payload, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Insert in reverse order so a sorted render is not accidental.
+	double(v, "d1", "Zulu", 18.5)
+	double(v, "d1", "Alpha", 2)
+	double(v, "d0", "Alpha", 3)
+
+	const want = `# HELP lgb_sparkplug_Alpha Latest numeric value published by LGB over Sparkplug B.
+# TYPE lgb_sparkplug_Alpha gauge
+lgb_sparkplug_Alpha{group="g",node="n1",device="d0",metric="Alpha"} 3
+lgb_sparkplug_Alpha{group="g",node="n1",device="d1",metric="Alpha"} 2
+# HELP lgb_sparkplug_Zulu Latest numeric value published by LGB over Sparkplug B.
+# TYPE lgb_sparkplug_Zulu gauge
+lgb_sparkplug_Zulu{group="g",node="n1",device="d1",metric="Zulu"} 18.5
+`
+	var first, second bytes.Buffer
+	v.writeMetrics(&first)
+	v.writeMetrics(&second)
+	if first.String() != want {
+		t.Fatalf("metrics output:\n%s\nwant:\n%s", first.String(), want)
+	}
+	if first.String() != second.String() {
+		t.Fatal("metrics output is not stable across scrapes")
+	}
+}
+
+// --- fake paho.Client, used to prove the reconnect wiring without a broker ---
+
+type fakeToken struct{ err error }
+
+func (t fakeToken) Wait() bool                     { return true }
+func (t fakeToken) WaitTimeout(time.Duration) bool { return true }
+func (t fakeToken) Done() <-chan struct{}          { ch := make(chan struct{}); close(ch); return ch }
+func (t fakeToken) Error() error                   { return t.err }
+
+type fakeMessage struct {
+	topic   string
+	payload []byte
+}
+
+func (m fakeMessage) Duplicate() bool   { return false }
+func (m fakeMessage) Qos() byte         { return 0 }
+func (m fakeMessage) Retained() bool    { return false }
+func (m fakeMessage) Topic() string     { return m.topic }
+func (m fakeMessage) MessageID() uint16 { return 0 }
+func (m fakeMessage) Payload() []byte   { return m.payload }
+func (m fakeMessage) Ack()              {}
+
+type fakeClient struct {
+	mu       sync.Mutex
+	err      error
+	topics   []string
+	handlers map[string]paho.MessageHandler
+}
+
+func newFakeClient() *fakeClient {
+	return &fakeClient{handlers: map[string]paho.MessageHandler{}}
+}
+
+func (c *fakeClient) IsConnected() bool      { return true }
+func (c *fakeClient) IsConnectionOpen() bool { return true }
+func (c *fakeClient) Connect() paho.Token    { return fakeToken{err: c.err} }
+func (c *fakeClient) Disconnect(uint)        {}
+func (c *fakeClient) Publish(string, byte, bool, interface{}) paho.Token {
+	return fakeToken{}
+}
+func (c *fakeClient) Subscribe(topic string, _ byte, cb paho.MessageHandler) paho.Token {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.topics = append(c.topics, topic)
+	c.handlers[topic] = cb
+	return fakeToken{err: c.err}
+}
+func (c *fakeClient) SubscribeMultiple(filters map[string]byte, cb paho.MessageHandler) paho.Token {
+	for topic := range filters {
+		c.Subscribe(topic, 0, cb)
+	}
+	return fakeToken{err: c.err}
+}
+func (c *fakeClient) Unsubscribe(...string) paho.Token     { return fakeToken{} }
+func (c *fakeClient) AddRoute(string, paho.MessageHandler) {}
+func (c *fakeClient) OptionsReader() paho.ClientOptionsReader {
+	return paho.NewOptionsReader(paho.NewClientOptions())
+}
+
+func (c *fakeClient) subscribedTopics() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.topics...)
+}
+
+func (c *fakeClient) handler(topic string) paho.MessageHandler {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.handlers[topic]
+}
+
+func TestOnConnectSubscribesToDDATA(t *testing.T) {
+	b := &bridge{values: newSamples(0)}
+	c := newFakeClient()
+	b.onConnect(c)
+
+	found := false
+	for _, topic := range c.subscribedTopics() {
+		if topic == "spBv1.0/+/DDATA/+/+" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("OnConnect did not subscribe to DDATA; subscriptions = %v", c.subscribedTopics())
+	}
+
+	// The handler registered for DDATA must decode into the shared store.
+	h := c.handler("spBv1.0/+/DDATA/+/+")
+	if h == nil {
+		t.Fatal("no handler registered for the DDATA filter")
+	}
+	payload := marshalPayload(t, &pb.Payload_Metric{Name: ptr("Temperature"), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 21.5}})
+	h(c, fakeMessage{topic: "spBv1.0/g/DDATA/n/d", payload: payload})
+	if got := b.values.values[seriesKey("g", "n", "d", "Temperature")].value; got != 21.5 {
+		t.Fatalf("handler stored %v, want 21.5", got)
+	}
+}
+
+func TestOnConnectRetriesFailedSubscribe(t *testing.T) {
+	b := &bridge{values: newSamples(0)}
+	c := newFakeClient()
+	c.err = errors.New("broker unavailable")
+
+	b.onConnect(c) // must log, not panic
+	first := len(c.subscribedTopics())
+	if first == 0 {
+		t.Fatal("OnConnect issued no subscription attempt")
+	}
+	b.onConnect(c) // a later connect retries every filter
+	if got := len(c.subscribedTopics()); got != first*2 {
+		t.Fatalf("after a failed connect, second OnConnect issued %d subscriptions, want %d", got, first*2)
 	}
 }

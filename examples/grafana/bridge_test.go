@@ -73,8 +73,18 @@ func TestDecodeValueNumericDatatypes(t *testing.T) {
 		wantOK bool
 	}{
 		{"int8 negative", &pb.Payload_Metric{Datatype: ptr(spTypeInt8), Value: intValue(-12)}, -12, true},
+		{"int8 max", &pb.Payload_Metric{Datatype: ptr(spTypeInt8), Value: intValue(127)}, 127, true},
+		{"int8 min", &pb.Payload_Metric{Datatype: ptr(spTypeInt8), Value: intValue(-128)}, -128, true},
+		{"int8 out of range", &pb.Payload_Metric{Datatype: ptr(spTypeInt8), Value: intValue(300)}, 0, false},
+		{"int8 below range", &pb.Payload_Metric{Datatype: ptr(spTypeInt8), Value: intValue(-129)}, 0, false},
 		{"int16 negative", &pb.Payload_Metric{Datatype: ptr(spTypeInt16), Value: intValue(-3000)}, -3000, true},
+		{"int16 max", &pb.Payload_Metric{Datatype: ptr(spTypeInt16), Value: intValue(32767)}, 32767, true},
+		{"int16 min", &pb.Payload_Metric{Datatype: ptr(spTypeInt16), Value: intValue(-32768)}, -32768, true},
+		{"int16 out of range", &pb.Payload_Metric{Datatype: ptr(spTypeInt16), Value: intValue(40000)}, 0, false},
+		{"int16 below range", &pb.Payload_Metric{Datatype: ptr(spTypeInt16), Value: intValue(-32769)}, 0, false},
 		{"int32 negative", &pb.Payload_Metric{Datatype: ptr(spTypeInt32), Value: intValue(-70000)}, -70000, true},
+		// Any uint32 is a valid int32 encoding, so the cast is exact.
+		{"int32 high bit reinterpreted", &pb.Payload_Metric{Datatype: ptr(spTypeInt32), Value: intValue(-2147483648)}, -2147483648, true},
 		{"int64 negative", &pb.Payload_Metric{Datatype: ptr(spTypeInt64), Value: longValue(-5000000000)}, -5000000000, true},
 		{"uint8", &pb.Payload_Metric{Datatype: ptr(spTypeUInt8), Value: intValue(200)}, 200, true},
 		{"uint16", &pb.Payload_Metric{Datatype: ptr(spTypeUInt16), Value: intValue(60000)}, 60000, true},
@@ -115,6 +125,8 @@ func TestIngestSkipsEmptyNullMissingAndMismatched(t *testing.T) {
 		{"null value", &pb.Payload_Metric{Name: &name, Datatype: ptr(spTypeDouble), IsNull: ptr(true), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}}},
 		{"missing datatype", &pb.Payload_Metric{Name: &name, Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}}},
 		{"value type mismatched with datatype", &pb.Payload_Metric{Name: &name, Datatype: ptr(spTypeDouble), Value: intValue(1)}},
+		{"int8 value outside its range", &pb.Payload_Metric{Name: &name, Datatype: ptr(spTypeInt8), Value: intValue(300)}},
+		{"int16 value outside its range", &pb.Payload_Metric{Name: &name, Datatype: ptr(spTypeInt16), Value: intValue(40000)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -526,13 +538,6 @@ func TestOnConnectLogsSubscribeTimeout(t *testing.T) {
 
 func TestOnConnectSubscribesToNodeLifecycleFilters(t *testing.T) {
 	b := &bridge{values: newSamples(0)}
-	for _, d := range []struct{ device, metric string }{{"devA", "a"}, {"devB", "b"}} {
-		payload := marshalPayload(t, &pb.Payload_Metric{Name: ptr(d.metric), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}})
-		if err := numeric("spBv1.0/g/DDATA/n1/"+d.device, payload, b.values); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	c := newFakeClient()
 	b.onConnect(c)
 
@@ -549,6 +554,15 @@ func TestOnConnectSubscribesToNodeLifecycleFilters(t *testing.T) {
 		}
 	}
 
+	// onConnect clears retained series, so seed after the replay: the series
+	// must be dropped by the NDEATH handler under test, not by the reconnect.
+	for _, d := range []struct{ device, metric string }{{"devA", "a"}, {"devB", "b"}} {
+		payload := marshalPayload(t, &pb.Payload_Metric{Name: ptr(d.metric), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}})
+		if err := numeric("spBv1.0/g/DDATA/n1/"+d.device, payload, b.values); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	h := c.handler("spBv1.0/+/NDEATH/+")
 	if h == nil {
 		t.Fatal("no handler registered for the NDEATH filter")
@@ -557,5 +571,79 @@ func TestOnConnectSubscribesToNodeLifecycleFilters(t *testing.T) {
 	h(c, fakeMessage{topic: "spBv1.0/g/NDEATH/n1"})
 	if len(b.values.values) != 0 {
 		t.Fatalf("spec-shaped NDEATH left %d series, want 0", len(b.values.values))
+	}
+}
+
+func TestOnConnectClearsStaleSeries(t *testing.T) {
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	b := &bridge{values: newSamples(0)}
+	for _, device := range []string{"devA", "devB"} {
+		payload := marshalPayload(t, &pb.Payload_Metric{Name: ptr("Temperature"), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 21.5}})
+		if err := numeric("spBv1.0/g/DDATA/n1/"+device, payload, b.values); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(b.values.values); got != 2 {
+		t.Fatalf("seeded %d series, want 2", got)
+	}
+
+	// A device that died while the bridge was disconnected cannot be told
+	// apart from a live one, so a reconnect must start from an empty map.
+	c := newFakeClient()
+	b.onConnect(c)
+	if got := len(b.values.values); got != 0 {
+		t.Fatalf("reconnect left %d stale series, want 0", got)
+	}
+	if !strings.Contains(logs.String(), "discarded 2 retained series") {
+		t.Fatalf("reconnect did not log the discarded series; log = %q", logs.String())
+	}
+
+	// Fresh data published after the reconnect still populates the map.
+	h := c.handler("spBv1.0/+/DDATA/+/+")
+	if h == nil {
+		t.Fatal("no handler registered for the DDATA filter")
+	}
+	payload := marshalPayload(t, &pb.Payload_Metric{Name: ptr("Temperature"), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 42}})
+	h(c, fakeMessage{topic: "spBv1.0/g/DDATA/n1/devA", payload: payload})
+	if got := b.values.values[seriesKey("g", "n1", "devA", "Temperature")].value; got != 42 {
+		t.Fatalf("post-reconnect value = %v, want 42", got)
+	}
+	if got := len(b.values.values); got != 1 {
+		t.Fatalf("post-reconnect series count = %d, want 1", got)
+	}
+}
+
+func TestOnMessageBoundsInvalidLog(t *testing.T) {
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	b := &bridge{values: newSamples(0)}
+	c := newFakeClient()
+	const total = 2500
+	for i := 0; i < total; i++ {
+		if i%2 == 0 {
+			b.onMessage(c, fakeMessage{topic: "spBv9.0/g/DDATA/n/d"})
+		} else {
+			b.onMessage(c, fakeMessage{topic: "spBv1.0/g/DDATA/n/d", payload: []byte("not protobuf")})
+		}
+	}
+
+	if got := len(b.values.values); got != 0 {
+		t.Fatalf("invalid messages stored %d series, want 0", got)
+	}
+	// The first drop and every invalidLogEvery-th drop are logged, not all of
+	// them: a buggy publisher can log at most a bounded amount.
+	want := 1 + total/invalidLogEvery
+	if got := strings.Count(logs.String(), "invalid message(s)"); got != want {
+		t.Fatalf("invalid-message log lines = %d, want %d (bounded, not one per message)", got, want)
+	}
+	if !strings.Contains(logs.String(), fmt.Sprintf("dropped %d invalid message(s)", 2000)) {
+		t.Fatalf("running total was not logged; log = %q", logs.String())
 	}
 }

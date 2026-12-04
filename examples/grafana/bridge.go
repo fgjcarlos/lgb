@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -65,6 +66,10 @@ const (
 	// OnConnect in its own goroutine, so blocking forever here would silently
 	// wedge every remaining subscription and the retry path.
 	subscribeTimeout = 5 * time.Second
+	// invalidLogEvery rate-limits the "invalid message" log so a publisher
+	// sending malformed payloads cannot flood the log: the first drop and then
+	// every invalidLogEvery-th drop are reported.
+	invalidLogEvery = 1000
 )
 
 // subscriptions are the topic filters replayed from the OnConnect handler. The
@@ -158,9 +163,31 @@ func numeric(topic string, payload []byte, values *samples) error {
 	return nil
 }
 
+// Sparkplug B stores every 8-, 16- and 32-bit integer in a uint32 field
+// (Payload.Metric.int_value), so a narrower signed value must be range-checked
+// before the cast. A value that does not fit is malformed and is skipped rather
+// than silently wrapped: Int8 with IntValue=300 must not export 44.
+const (
+	int8SignExtend  uint32 = 0xFFFFFF80 // int8(-128) widened through a uint32
+	int16SignExtend uint32 = 0xFFFF8000 // int16(-32768) widened through a uint32
+)
+
+// narrowInt reports raw as an int when it encodes a value of the requested
+// width without truncation: either the plain non-negative value or the
+// sign-extended negative form that LGB itself publishes (int8 -12 arrives as
+// 0xFFFFFFF4). maxVal is the width's largest positive value and minExtension
+// the uint32 form of its smallest negative value.
+func narrowInt(raw, maxVal, minExtension uint32) (int64, bool) {
+	if raw <= maxVal || raw >= minExtension {
+		return int64(int32(raw)), true
+	}
+	return 0, false
+}
+
 // decodeValue returns the metric's numeric value when its datatype is numeric
 // and its value oneof matches that datatype. A nil datatype, a non-numeric
-// datatype, or a mismatched value type reports false so the metric is skipped.
+// datatype, a mismatched value type, or a value outside its datatype's range
+// reports false so the metric is skipped.
 func decodeValue(m *pb.Payload_Metric) (float64, bool) {
 	if m.Datatype == nil {
 		return 0, false
@@ -168,13 +195,19 @@ func decodeValue(m *pb.Payload_Metric) (float64, bool) {
 	switch *m.Datatype {
 	case spTypeInt8:
 		if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
-			return float64(int8(v.IntValue)), true
+			if n, fits := narrowInt(v.IntValue, math.MaxInt8, int8SignExtend); fits {
+				return float64(n), true
+			}
 		}
 	case spTypeInt16:
 		if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
-			return float64(int16(v.IntValue)), true
+			if n, fits := narrowInt(v.IntValue, math.MaxInt16, int16SignExtend); fits {
+				return float64(n), true
+			}
 		}
 	case spTypeInt32:
+		// Every uint32 is a valid int32 two's-complement value, so the cast is
+		// exact and no range check is needed.
 		if v, ok := m.GetValue().(*pb.Payload_Metric_IntValue); ok {
 			return float64(int32(v.IntValue)), true
 		}
@@ -257,6 +290,21 @@ func (s *samples) dropNode(group, node string) {
 			delete(s.values, key)
 		}
 	}
+}
+
+// reset discards every retained series and returns how many were dropped. It is
+// used on (re)connect: a death published while the bridge was disconnected is
+// lost (Paho's default CleanSession discards the session and LGB publishes
+// NDEATH/DDEATH non-retained), so keeping the old map would export frozen
+// values as live forever. LGB republishes every tag as DDATA after each birth,
+// so live devices refill the map on their own.
+func (s *samples) reset() int {
+	s.Lock()
+	defer s.Unlock()
+	n := len(s.values)
+	s.values = map[string]sample{}
+	s.rejected = 0
+	return n
 }
 
 // handle dispatches one Sparkplug topic. Device-level messages must use the
@@ -365,13 +413,21 @@ func (s *samples) writeMetrics(w io.Writer) {
 // bridge ties the retained series to the MQTT client callbacks.
 type bridge struct {
 	values *samples
+
+	// invalid counts unprocessable messages so their log stays bounded.
+	mu      sync.Mutex
+	invalid int
 }
 
-// onConnect replays every subscription. Paho calls it after each successful
-// (re)connect, so a broker restart restores the lifecycle and DDATA
-// subscriptions without a process restart. A failed or unacknowledged
-// subscribe is logged and retried on the next connect rather than panicking.
+// onConnect discards every retained series and then replays every subscription.
+// Paho calls it after each successful (re)connect, so a broker restart restores
+// the lifecycle and DDATA subscriptions without a process restart. The map is
+// cleared first because deaths published while disconnected were lost, and the
+// clear happens before the first Subscribe so no fresh sample can be discarded.
+// A failed or unacknowledged subscribe is logged and retried on the next
+// connect rather than panicking.
 func (b *bridge) onConnect(c paho.Client) {
+	log.Printf("bridge: connected: discarded %d retained series before replaying subscriptions", b.values.reset())
 	for _, filter := range subscriptions {
 		t := c.Subscribe(filter, 0, b.onMessage)
 		if !t.WaitTimeout(subscribeTimeout) {
@@ -382,9 +438,18 @@ func (b *bridge) onConnect(c paho.Client) {
 	}
 }
 
+// onMessage dispatches one MQTT message. Invalid topics and malformed payloads
+// are counted and logged at a bounded cadence, so a buggy publisher cannot
+// flood the log, while the first failure and the running total stay visible.
 func (b *bridge) onMessage(_ paho.Client, m paho.Message) {
 	if err := b.values.handle(m.Topic(), m.Payload()); err != nil {
-		log.Printf("bridge: %v", err)
+		b.mu.Lock()
+		b.invalid++
+		n := b.invalid
+		b.mu.Unlock()
+		if n == 1 || n%invalidLogEvery == 0 {
+			log.Printf("bridge: dropped %d invalid message(s); last: %v", n, err)
+		}
 	}
 }
 

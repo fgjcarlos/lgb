@@ -212,7 +212,24 @@ func TestLoadConfigRejectsInvalidInput(t *testing.T) {
 		name    string
 		env     map[string]string
 		wantMsg []string
+		notMsg  []string
 	}{
+		{
+			name:    "mode None cannot carry a leftover certificate",
+			env:     map[string]string{envCertFile: certPath},
+			wantMsg: []string{envSecurityMode, envCertFile, envKeyFile},
+		},
+		{
+			name:    "mode None cannot carry a leftover certificate pair",
+			env:     map[string]string{envCertFile: certPath, envKeyFile: keyPath},
+			wantMsg: []string{envSecurityMode, envCertFile, envKeyFile},
+		},
+		{
+			name:    "endpoint with user credentials",
+			env:     map[string]string{envEndpoint: "opc.tcp://operator:secret@127.0.0.1:4840"},
+			wantMsg: []string{envEndpoint, "must not contain user credentials"},
+			notMsg:  []string{"secret"},
+		},
 		{
 			name:    "unknown security mode",
 			env:     map[string]string{envSecurityMode: "Encrypt"},
@@ -274,6 +291,11 @@ func TestLoadConfigRejectsInvalidInput(t *testing.T) {
 			for _, want := range tc.wantMsg {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+			for _, unwanted := range tc.notMsg {
+				if strings.Contains(err.Error(), unwanted) {
+					t.Errorf("error %q leaks %q", err, unwanted)
 				}
 			}
 		})

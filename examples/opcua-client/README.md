@@ -8,13 +8,13 @@ Environment variables, in the order they are validated:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `OPCUA_ENDPOINT` | `opc.tcp://127.0.0.1:4840` | Server endpoint; must use the `opc.tcp` scheme and include a host (the LGB server defaults to 127.0.0.1:4840; `opcua.host` and `opcua.port` change it). |
+| `OPCUA_ENDPOINT` | `opc.tcp://127.0.0.1:4840` | Server endpoint; must use the `opc.tcp` scheme, include a host, and carry no `user:password@` credentials. The default is a local target on the port the LGB server uses; the server itself binds `0.0.0.0:4840` unless `opcua.host` is set, so point this at the interface you actually mean to reach. |
 | `OPCUA_SECURITY_MODE` | `None` | `None`, `Sign`, or `SignAndEncrypt`. Case-sensitive. |
 | `OPCUA_SECURITY_POLICY` | `None` for mode `None`, `Basic256Sha256` for `Sign`/`SignAndEncrypt` | `None`, `Basic128Rsa15`, `Basic256`, `Basic256Sha256`, `Aes128Sha256RsaOaep`, or `Aes256Sha256RsaPss`; the canonical `http://opcfoundation.org/UA/SecurityPolicy#...` URI is accepted too. |
 | `OPCUA_CERT_FILE` | none | PEM client certificate (a `CERTIFICATE` block); required for `Sign` and `SignAndEncrypt`. |
 | `OPCUA_KEY_FILE` | none | PEM RSA private key matching `OPCUA_CERT_FILE` (`RSA PRIVATE KEY` PKCS#1 or `PRIVATE KEY` PKCS#8); required for `Sign` and `SignAndEncrypt`. |
 
-Invalid mode or policy values, an unknown endpoint scheme, `None` combined with a signing policy, and a missing or unparsable certificate pair all exit non-zero with a message naming the variable to fix. The client never panics on configuration errors.
+Invalid mode or policy values, an unknown endpoint scheme, credentials embedded in the endpoint, `None` combined with a signing policy or with `OPCUA_CERT_FILE`/`OPCUA_KEY_FILE`, and a missing or unparsable certificate pair all exit non-zero with a message naming the variable to fix. The client never panics on configuration errors.
 
 ## Loopback development with `None`
 
@@ -49,7 +49,7 @@ What the unit tests in `config_test.go` do cover:
 
 - selection of mode and policy from the environment, including the default policy per mode and the canonical policy URI form;
 - acceptance of `None` for loopback endpoints (`127.0.0.1`, `127.0.0.2`, `localhost`, `::1`) and refusal for private, public, IPv6 and wildcard hosts;
-- rejection with an actionable message of unknown modes, unknown policies, incompatible mode/policy pairs, and malformed endpoints;
+- rejection with an actionable message of unknown modes, unknown policies, incompatible mode/policy pairs, `None` with leftover certificate variables, credentials embedded in the endpoint (which are never echoed back), and malformed endpoints;
 - loading a generated certificate and RSA key and constructing a `Basic256Sha256` + `SignAndEncrypt` client with them, plus rejection of missing, mismatched, and unparsable material.
 
 Run against a test gateway/simulator first. Inspect the configured OPC UA security mode and provision trust before using this sample in production.

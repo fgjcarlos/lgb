@@ -22,7 +22,9 @@ const (
 )
 
 const (
-	// defaultEndpoint is the LGB server default (opcua.host/opcua.port).
+	// defaultEndpoint targets the LGB server's default port on loopback. It is
+	// only a convenient local target: the server itself binds 0.0.0.0:4840 when
+	// opcua.host is unset, so this value says nothing about server exposure.
 	defaultEndpoint = "opc.tcp://127.0.0.1:4840"
 	// defaultSecurityMode keeps the isolated-development behaviour: it is
 	// accepted only for a loopback endpoint.
@@ -118,6 +120,10 @@ func loadConfig(getenv func(string) string) (clientConfig, error) {
 			return clientConfig{}, fmt.Errorf("%s=None cannot be combined with %s=%s: set %s=None for an unprotected endpoint, or choose %s=Sign or %s=SignAndEncrypt",
 				envSecurityMode, envSecurityPolicy, policyName, envSecurityPolicy, envSecurityMode, envSecurityMode)
 		}
+		if cfg.CertFile != "" || cfg.KeyFile != "" {
+			return clientConfig{}, fmt.Errorf("%s=None does not use a client certificate: unset %s and %s, or set %s=Sign or %s=SignAndEncrypt for a certificate-protected connection",
+				envSecurityMode, envCertFile, envKeyFile, envSecurityMode, envSecurityMode)
+		}
 		if !isLoopbackHost(endpointURL) {
 			return clientConfig{}, fmt.Errorf("refusing %s=None for non-loopback endpoint %q: an unauthenticated, unencrypted OPC UA client is only acceptable for loopback development; set %s=SignAndEncrypt (or Sign) with %s=%s, %s and %s, or point %s at localhost",
 				envSecurityMode, endpoint, envSecurityMode, envSecurityPolicy, securePolicy, envCertFile, envKeyFile, envEndpoint)
@@ -149,6 +155,9 @@ func parseEndpoint(raw string) (*url.URL, error) {
 	}
 	if u.Scheme != "opc.tcp" {
 		return nil, fmt.Errorf("%s=%q must use the opc.tcp scheme, got %q (expected opc.tcp://host:port)", envEndpoint, raw, u.Scheme)
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("%s=%s must not contain user credentials: remove the user:password@ part; this example client sends no username or password", envEndpoint, u.Redacted())
 	}
 	if u.Hostname() == "" {
 		return nil, fmt.Errorf("%s=%q has no host (expected opc.tcp://host:port)", envEndpoint, raw)

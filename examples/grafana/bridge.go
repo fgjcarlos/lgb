@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	paho "github.com/eclipse/paho.mqtt.golang"
 	pb "github.com/fgjcarlos/lgb/internal/sparkplug/pb"
@@ -57,17 +58,26 @@ const (
 	// defaultMaxSeries bounds the number of series retained in memory so a
 	// churning device set cannot grow the map without limit.
 	defaultMaxSeries = 10000
+	// overflowLogEvery rate-limits the "series cap reached" log so a flood is
+	// observable without itself flooding the log.
+	overflowLogEvery = 1000
+	// subscribeTimeout bounds how long onConnect waits for a SUBACK. Paho runs
+	// OnConnect in its own goroutine, so blocking forever here would silently
+	// wedge every remaining subscription and the retry path.
+	subscribeTimeout = 5 * time.Second
 )
 
 // subscriptions are the topic filters replayed from the OnConnect handler. The
-// DDATA filter is the bridge's data path; the birth/death filters carry the
-// device lifecycle messages that drop stale series.
+// DDATA filter is the bridge's data path. Sparkplug B uses two topic shapes:
+// node-level messages (NBIRTH, NDEATH) are four-part
+// spBv1.0/<group>/<message type>/<node>, while device-level messages (DBIRTH,
+// DDEATH, DDATA) are five-part spBv1.0/<group>/<message type>/<node>/<device>.
 var subscriptions = []string{
 	"spBv1.0/+/DDATA/+/+",
 	"spBv1.0/+/DBIRTH/+/+",
 	"spBv1.0/+/DDEATH/+/+",
-	"spBv1.0/+/NBIRTH/+/+",
-	"spBv1.0/+/NDEATH/+/+",
+	"spBv1.0/+/NBIRTH/+",
+	"spBv1.0/+/NDEATH/+",
 }
 
 type sample struct {
@@ -80,6 +90,9 @@ type samples struct {
 	values map[string]sample
 	// max bounds len(values); 0 means defaultMaxSeries.
 	max int
+	// rejected counts new series dropped because the cap was reached, so the
+	// overflow can be logged at a bounded cadence.
+	rejected int
 }
 
 func newSamples(max int) *samples {
@@ -97,12 +110,22 @@ func seriesKey(group, node, device, metric string) string {
 	return strings.Join([]string{group, node, device, metric}, "\x00")
 }
 
-// parseTopic validates the five-part Sparkplug B topic shape
-// spBv1.0/<group>/<message type>/<edge node>/<device>.
+// parseTopic validates a Sparkplug B topic: either the four-part node-level
+// shape spBv1.0/<group>/<message type>/<node> or the five-part device-level
+// shape spBv1.0/<group>/<message type>/<node>/<device>. Empty components are
+// rejected so no series can be stored under empty label values.
 func parseTopic(topic string) ([]string, error) {
 	parts := strings.Split(topic, "/")
-	if len(parts) != 5 || parts[0] != topicNamespace {
+	if len(parts) != 4 && len(parts) != 5 {
 		return nil, fmt.Errorf("unexpected Sparkplug topic %q", topic)
+	}
+	if parts[0] != topicNamespace {
+		return nil, fmt.Errorf("unexpected Sparkplug topic %q", topic)
+	}
+	for _, p := range parts[1:] {
+		if p == "" {
+			return nil, fmt.Errorf("unexpected Sparkplug topic %q", topic)
+		}
 	}
 	return parts, nil
 }
@@ -124,7 +147,7 @@ func numeric(topic string, payload []byte, values *samples) error {
 	if err != nil {
 		return err
 	}
-	if parts[2] != msgDDATA {
+	if len(parts) != 5 || parts[2] != msgDDATA {
 		return fmt.Errorf("unexpected Sparkplug topic %q", topic)
 	}
 	var p pb.Payload
@@ -180,10 +203,12 @@ func decodeValue(m *pb.Payload_Metric) (float64, bool) {
 }
 
 // ingest stores the numeric metrics of one device, applying the series cap to
-// new keys while still allowing updates to series already retained.
+// new keys while still allowing updates to series already retained. New keys
+// rejected by the cap are counted and logged at a bounded cadence so a full
+// map does not silently black-hole live data.
 func (s *samples) ingest(group, node, device string, metrics []*pb.Payload_Metric) {
 	s.Lock()
-	defer s.Unlock()
+	rejected := 0
 	for _, m := range metrics {
 		name := m.GetName()
 		if name == "" || m.GetIsNull() {
@@ -195,13 +220,22 @@ func (s *samples) ingest(group, node, device string, metrics []*pb.Payload_Metri
 		}
 		key := seriesKey(group, node, device, name)
 		if _, exists := s.values[key]; !exists && len(s.values) >= s.limit() {
+			rejected++
 			continue
 		}
 		s.values[key] = sample{group: group, node: node, device: device, metric: name, value: value}
 	}
+	prev := s.rejected
+	s.rejected += rejected
+	total := s.rejected
+	s.Unlock()
+
+	if rejected > 0 && (prev == 0 || total/overflowLogEvery > prev/overflowLogEvery) {
+		log.Printf("bridge: series cap %d reached; rejected %d new series in total", s.limit(), total)
+	}
 }
 
-// drop removes every series of the given device, used for NDEATH/DDEATH.
+// drop removes every series of the given device, used for DDEATH.
 func (s *samples) drop(group, node, device string) {
 	s.Lock()
 	defer s.Unlock()
@@ -212,20 +246,48 @@ func (s *samples) drop(group, node, device string) {
 	}
 }
 
-// handle dispatches one Sparkplug topic: DDATA carries values, DDEATH/NDEATH
-// drop the device's series, and DBIRTH/NBIRTH only prove liveness. Any other
-// message type is rejected so a misconfigured filter is visible in the log.
+// dropNode removes every series of the given edge node across all its devices,
+// used for NDEATH: a node-level death means every device reporting through it
+// is gone (the four-part spBv1.0/<group>/NDEATH/<node> topic carries no device).
+func (s *samples) dropNode(group, node string) {
+	s.Lock()
+	defer s.Unlock()
+	for key, v := range s.values {
+		if v.group == group && v.node == node {
+			delete(s.values, key)
+		}
+	}
+}
+
+// handle dispatches one Sparkplug topic. Device-level messages must use the
+// five-part shape: DDATA carries values, DDEATH drops that device's series, and
+// DBIRTH only proves liveness. Node-level messages must use the four-part
+// shape: NDEATH drops every series of that group and edge node, and NBIRTH only
+// proves liveness. Any other shape or message type is rejected so a
+// misconfigured filter is visible in the log.
 func (s *samples) handle(topic string, payload []byte) error {
 	parts, err := parseTopic(topic)
 	if err != nil {
 		return err
 	}
 	switch parts[2] {
-	case msgDDATA:
-		return numeric(topic, payload, s)
-	case msgDDEATH, msgNDEATH:
-		s.drop(parts[1], parts[3], parts[4])
-	case msgDBIRTH, msgNBIRTH:
+	case msgDDATA, msgDDEATH, msgDBIRTH:
+		if len(parts) != 5 {
+			return fmt.Errorf("unexpected Sparkplug topic %q", topic)
+		}
+		switch parts[2] {
+		case msgDDATA:
+			return numeric(topic, payload, s)
+		case msgDDEATH:
+			s.drop(parts[1], parts[3], parts[4])
+		}
+	case msgNBIRTH, msgNDEATH:
+		if len(parts) != 4 {
+			return fmt.Errorf("unexpected Sparkplug topic %q", topic)
+		}
+		if parts[2] == msgNDEATH {
+			s.dropNode(parts[1], parts[3])
+		}
 	default:
 		return fmt.Errorf("unexpected Sparkplug message type %q in %q", parts[2], topic)
 	}
@@ -306,13 +368,16 @@ type bridge struct {
 }
 
 // onConnect replays every subscription. Paho calls it after each successful
-// (re)connect, so a broker restart restores the DDATA subscription without a
-// process restart. A failed subscribe is logged and retried on the next
-// connect rather than panicking.
+// (re)connect, so a broker restart restores the lifecycle and DDATA
+// subscriptions without a process restart. A failed or unacknowledged
+// subscribe is logged and retried on the next connect rather than panicking.
 func (b *bridge) onConnect(c paho.Client) {
 	for _, filter := range subscriptions {
-		if t := c.Subscribe(filter, 0, b.onMessage); !t.Wait() || t.Error() != nil {
-			log.Printf("bridge: subscribe %s: %v", filter, t.Error())
+		t := c.Subscribe(filter, 0, b.onMessage)
+		if !t.WaitTimeout(subscribeTimeout) {
+			log.Printf("bridge: subscribe %s: no SUBACK after %s", filter, subscribeTimeout)
+		} else if err := t.Error(); err != nil {
+			log.Printf("bridge: subscribe %s: %v", filter, err)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http/httptest"
 	"strings"
@@ -162,6 +163,12 @@ func TestTopicValidation(t *testing.T) {
 		{"too few parts", "spBv1.0/g/DDATA/n"},
 		{"too many parts", "spBv1.0/g/DDATA/n/d/extra"},
 		{"wrong message type", "spBv1.0/g/NDATA/n/d"},
+		{"empty group", "spBv1.0//DDATA/n/d"},
+		{"empty node", "spBv1.0/g/DDATA//d"},
+		{"empty device", "spBv1.0/g/DDATA/n/"},
+		{"empty node-level node", "spBv1.0/g/NDEATH/"},
+		{"four-part DDATA", "spBv1.0/g/DDATA/n"},
+		{"five-part NDEATH", "spBv1.0/g/NDEATH/n/d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := numeric(tc.topic, payload, newSamples(0)); err == nil {
@@ -175,36 +182,100 @@ func TestTopicValidation(t *testing.T) {
 }
 
 func TestDeviceLifecycleDropsSeries(t *testing.T) {
-	for _, death := range []string{msgDDEATH, msgNDEATH} {
-		t.Run(death, func(t *testing.T) {
-			v := newSamples(0)
-			a := marshalPayload(t, &pb.Payload_Metric{Name: ptr("a"), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}})
-			b := marshalPayload(t, &pb.Payload_Metric{Name: ptr("b"), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 2}})
-			if err := numeric("spBv1.0/g/DDATA/n1/devA", a, v); err != nil {
+	seed := func(t *testing.T) *samples {
+		t.Helper()
+		v := newSamples(0)
+		for _, d := range []struct{ topic, device, metric string }{
+			{"spBv1.0/g/DDATA/n1/devA", "devA", "a"},
+			{"spBv1.0/g/DDATA/n1/devB", "devB", "b"},
+			{"spBv1.0/g/DDATA/n2/devA", "devA", "c"},
+		} {
+			payload := marshalPayload(t, &pb.Payload_Metric{Name: ptr(d.metric), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}})
+			if err := numeric(d.topic, payload, v); err != nil {
 				t.Fatal(err)
 			}
-			if err := numeric("spBv1.0/g/DDATA/n1/devB", b, v); err != nil {
-				t.Fatal(err)
+		}
+		return v
+	}
+
+	t.Run("DDEATH drops one device", func(t *testing.T) {
+		v := seed(t)
+		if err := v.handle("spBv1.0/g/DDEATH/n1/devA", nil); err != nil {
+			t.Fatalf("handle(DDEATH): %v", err)
+		}
+		if _, ok := v.values[seriesKey("g", "n1", "devA", "a")]; ok {
+			t.Fatal("DDEATH did not drop n1/devA")
+		}
+		if _, ok := v.values[seriesKey("g", "n1", "devB", "b")]; !ok {
+			t.Fatal("DDEATH dropped an unrelated device")
+		}
+		if _, ok := v.values[seriesKey("g", "n2", "devA", "c")]; !ok {
+			t.Fatal("DDEATH dropped a series of another node")
+		}
+	})
+
+	t.Run("NDEATH drops every device of the node", func(t *testing.T) {
+		v := seed(t)
+		// Spec-shaped NDEATH: spBv1.0/<group>/NDEATH/<node>, four parts, no device.
+		if err := v.handle("spBv1.0/g/NDEATH/n1", nil); err != nil {
+			t.Fatalf("handle(NDEATH): %v", err)
+		}
+		if _, ok := v.values[seriesKey("g", "n1", "devA", "a")]; ok {
+			t.Fatal("NDEATH did not drop n1/devA")
+		}
+		if _, ok := v.values[seriesKey("g", "n1", "devB", "b")]; ok {
+			t.Fatal("NDEATH did not drop n1/devB")
+		}
+		if _, ok := v.values[seriesKey("g", "n2", "devA", "c")]; !ok {
+			t.Fatal("NDEATH dropped a series of another node")
+		}
+	})
+
+	t.Run("births leave series untouched", func(t *testing.T) {
+		v := seed(t)
+		for _, topic := range []string{"spBv1.0/g/NBIRTH/n1", "spBv1.0/g/DBIRTH/n1/devA"} {
+			if err := v.handle(topic, nil); err != nil {
+				t.Fatalf("handle(%s): %v", topic, err)
 			}
-			// Births are accepted and leave the retained series untouched.
-			for _, birth := range []string{msgNBIRTH, msgDBIRTH} {
-				if err := v.handle("spBv1.0/g/"+birth+"/n1/devA", nil); err != nil {
-					t.Fatalf("handle(%s): %v", birth, err)
-				}
-			}
-			if len(v.values) != 2 {
-				t.Fatalf("births changed series: len=%d, want 2", len(v.values))
-			}
-			if err := v.handle("spBv1.0/g/"+death+"/n1/devA", nil); err != nil {
-				t.Fatalf("handle(%s): %v", death, err)
-			}
-			if _, ok := v.values[seriesKey("g", "n1", "devA", "a")]; ok {
-				t.Fatalf("%s did not drop devA", death)
-			}
-			if _, ok := v.values[seriesKey("g", "n1", "devB", "b")]; !ok {
-				t.Fatalf("%s dropped an unrelated device", death)
-			}
+		}
+		if len(v.values) != 3 {
+			t.Fatalf("births changed series: len=%d, want 3", len(v.values))
+		}
+	})
+
+	t.Run("node-level death with a device part is rejected", func(t *testing.T) {
+		v := seed(t)
+		if err := v.handle("spBv1.0/g/NDEATH/n1/devA", nil); err == nil {
+			t.Fatal("five-part NDEATH accepted")
+		}
+		if len(v.values) != 3 {
+			t.Fatalf("invalid NDEATH changed series: len=%d, want 3", len(v.values))
+		}
+	})
+}
+
+func TestSeriesCapLogsRejection(t *testing.T) {
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	v := newSamples(2)
+	for i := 0; i < 5; i++ {
+		payload := marshalPayload(t, &pb.Payload_Metric{
+			Name:     ptr(fmt.Sprintf("series%d", i)),
+			Datatype: ptr(spTypeUInt64),
+			Value:    &pb.Payload_Metric_LongValue{LongValue: uint64(i)},
 		})
+		if err := numeric(fmt.Sprintf("spBv1.0/g/DDATA/n/device%d", i), payload, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(v.values) != 2 {
+		t.Fatalf("series count = %d, want cap 2", len(v.values))
+	}
+	if !strings.Contains(logs.String(), "series cap 2 reached") {
+		t.Fatalf("cap rejection was not logged; log = %q", logs.String())
 	}
 }
 
@@ -317,10 +388,13 @@ lgb_sparkplug_Zulu{group="g",node="n1",device="d1",metric="Zulu"} 18.5
 
 // --- fake paho.Client, used to prove the reconnect wiring without a broker ---
 
-type fakeToken struct{ err error }
+type fakeToken struct {
+	err      error
+	timedOut bool
+}
 
-func (t fakeToken) Wait() bool                     { return true }
-func (t fakeToken) WaitTimeout(time.Duration) bool { return true }
+func (t fakeToken) Wait() bool                     { return !t.timedOut }
+func (t fakeToken) WaitTimeout(time.Duration) bool { return !t.timedOut }
 func (t fakeToken) Done() <-chan struct{}          { ch := make(chan struct{}); close(ch); return ch }
 func (t fakeToken) Error() error                   { return t.err }
 
@@ -340,6 +414,7 @@ func (m fakeMessage) Ack()              {}
 type fakeClient struct {
 	mu       sync.Mutex
 	err      error
+	timedOut bool
 	topics   []string
 	handlers map[string]paho.MessageHandler
 }
@@ -360,7 +435,7 @@ func (c *fakeClient) Subscribe(topic string, _ byte, cb paho.MessageHandler) pah
 	defer c.mu.Unlock()
 	c.topics = append(c.topics, topic)
 	c.handlers[topic] = cb
-	return fakeToken{err: c.err}
+	return fakeToken{err: c.err, timedOut: c.timedOut}
 }
 func (c *fakeClient) SubscribeMultiple(filters map[string]byte, cb paho.MessageHandler) paho.Token {
 	for topic := range filters {
@@ -426,5 +501,61 @@ func TestOnConnectRetriesFailedSubscribe(t *testing.T) {
 	b.onConnect(c) // a later connect retries every filter
 	if got := len(c.subscribedTopics()); got != first*2 {
 		t.Fatalf("after a failed connect, second OnConnect issued %d subscriptions, want %d", got, first*2)
+	}
+}
+
+func TestOnConnectLogsSubscribeTimeout(t *testing.T) {
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	b := &bridge{values: newSamples(0)}
+	c := newFakeClient()
+	c.timedOut = true
+
+	b.onConnect(c) // must log the missing SUBACK, not block or panic
+
+	if got := len(c.subscribedTopics()); got != len(subscriptions) {
+		t.Fatalf("a timed-out SUBACK stopped replay: %d of %d filters subscribed", got, len(subscriptions))
+	}
+	if !strings.Contains(logs.String(), "no SUBACK after") {
+		t.Fatalf("subscribe timeout was not logged; log = %q", logs.String())
+	}
+}
+
+func TestOnConnectSubscribesToNodeLifecycleFilters(t *testing.T) {
+	b := &bridge{values: newSamples(0)}
+	for _, d := range []struct{ device, metric string }{{"devA", "a"}, {"devB", "b"}} {
+		payload := marshalPayload(t, &pb.Payload_Metric{Name: ptr(d.metric), Datatype: ptr(spTypeDouble), Value: &pb.Payload_Metric_DoubleValue{DoubleValue: 1}})
+		if err := numeric("spBv1.0/g/DDATA/n1/"+d.device, payload, b.values); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	c := newFakeClient()
+	b.onConnect(c)
+
+	// Node-level lifecycle messages are four-part, so their filters are too.
+	for _, want := range []string{"spBv1.0/+/NBIRTH/+", "spBv1.0/+/NDEATH/+"} {
+		found := false
+		for _, topic := range c.subscribedTopics() {
+			if topic == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("OnConnect did not subscribe to %q; subscriptions = %v", want, c.subscribedTopics())
+		}
+	}
+
+	h := c.handler("spBv1.0/+/NDEATH/+")
+	if h == nil {
+		t.Fatal("no handler registered for the NDEATH filter")
+	}
+	// The real LWT is four-part: spBv1.0/<group>/NDEATH/<node>.
+	h(c, fakeMessage{topic: "spBv1.0/g/NDEATH/n1"})
+	if len(b.values.values) != 0 {
+		t.Fatalf("spec-shaped NDEATH left %d series, want 0", len(b.values.values))
 	}
 }

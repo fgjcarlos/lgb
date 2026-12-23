@@ -122,8 +122,8 @@ func actorFromContext(r *http.Request) string {
 
 // reloadPLCsFromStore lists PLCs from the store, builds a *config.Config with
 // those PLCs, and reloads the Sparkplug devices, the PLC manager and the OPC UA
-// address space with it. Sparkplug goes first: a new device must be born before
-// its worker produces data.
+// address space with it. Sparkplug goes first: it must know the new tags when the
+// PLC manager reports the connection.
 // A reload error is logged WARN but does NOT fail the HTTP response — the store
 // write has already committed. For the same reason the reload ignores the
 // request's cancellation: a client that hangs up must not leave it half done.

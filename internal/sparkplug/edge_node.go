@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"reflect"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,8 +55,8 @@ type EdgeNodeConfig struct {
 	OnCommand    CommandHandler
 	RetryOptions *retry.Options // optional; if nil, defaults to 1s→30s exponential backoff
 	// ChangeOnValue publishes DDATA only when a tag value changes beyond its
-	// deadband (#60). The filter is reset on every birth so current values
-	// are re-sent after NBIRTH/DBIRTH.
+	// deadband (#60). A birth resets the filter of the tags it announces, so
+	// their current values are also re-sent as DDATA.
 	ChangeOnValue bool
 	// ChangeOnValueHeartbeat > 0 re-publishes an unchanged value when no DDATA
 	// carried that tag within the interval (#122). Ignored without ChangeOnValue.
@@ -73,19 +74,37 @@ type EdgeNode struct {
 	retryOptions retry.Options
 
 	// pubMu keeps sequence numbers in publish order: births, deaths and DDATA
-	// are numbered and published under it. It also guards devices.
+	// are numbered and published under it. It also guards devices and born.
 	pubMu   sync.Mutex
 	devices []DeviceConfig
+	born    map[string]bornDevice // devices alive for the hosts, by ID
 
-	sm    StateMachine
-	seq   SeqTracker
-	bdSeq atomic.Uint64 // incremented on each birth cycle (R69-3)
+	// plcMu guards what the PLC manager reported. It is never held while
+	// publishing, so a slow broker does not stop the PLC scans.
+	plcMu    sync.Mutex
+	sessions map[string]uint64               // connected PLCs: number of the connection
+	lastConn uint64                          // last number given in sessions
+	values   map[string]map[string]TagUpdate // latest value by PLC and tag
+
+	sm  StateMachine
+	seq SeqTracker
+	// bdSeq numbers the MQTT session: the will and every NBIRTH of a session
+	// carry the same one, so a host can match a death to its birth.
+	bdSeq     atomic.Uint64
+	nextBdSeq uint64 // for the next connection; used only by establish
 
 	cov         *cov.Filter // nil when change-on-value is disabled
 	updates     chan TagUpdate
+	devicesCh   chan struct{} // signaled when a PLC connects or disconnects
 	done        chan struct{}
 	reconnectCh chan struct{} // signaled by onConnectionLost; reconnect goroutine listens
 	wg          sync.WaitGroup
+}
+
+// bornDevice is a device with a DBIRTH and no DDEATH since.
+type bornDevice struct {
+	session uint64            // PLC connection the DBIRTH belongs to
+	tags    map[string]TagDef // metrics it announced: the only ones DDATA may carry
 }
 
 // NewEdgeNode creates an EdgeNode from the given configuration.
@@ -115,6 +134,10 @@ func NewEdgeNode(cfg EdgeNodeConfig) *EdgeNode {
 		log:          log,
 		retryOptions: opts,
 		updates:      make(chan TagUpdate, 256),
+		devicesCh:    make(chan struct{}, 1),
+		born:         make(map[string]bornDevice),
+		sessions:     make(map[string]uint64),
+		values:       make(map[string]map[string]TagUpdate),
 	}
 	if cfg.OnCommand != nil {
 		h := cfg.OnCommand
@@ -133,7 +156,7 @@ func (e *EdgeNode) Connected() bool {
 	return e.client.IsConnected()
 }
 
-// BdSeq returns the current birth-death sequence counter value (R69-3).
+// BdSeq returns the birth-death sequence number of the current MQTT session.
 func (e *EdgeNode) BdSeq() uint64 {
 	return e.bdSeq.Load()
 }
@@ -156,8 +179,8 @@ func (e *EdgeNode) SetCommandHandler(h CommandHandler) {
 }
 
 // Start connects to the MQTT broker, subscribes to NCMD + DCMD, publishes
-// NBIRTH + DBIRTH for all devices and transitions to ONLINE. When the broker is
-// not reachable yet, Start still succeeds and the reconnect loop keeps trying.
+// NBIRTH + DBIRTH of the connected PLCs and transitions to ONLINE. When the
+// broker is not reachable yet, Start still succeeds and the reconnect loop keeps trying.
 // ctx cancellation is forwarded to the reconnect loop — cancel it to stop
 // reconnect attempts before calling Stop (useful in tests).
 func (e *EdgeNode) Start(ctx context.Context) error {
@@ -208,7 +231,7 @@ func (e *EdgeNode) Stop() error {
 		for _, dev := range e.devices {
 			e.publishDDEATH(dev.DeviceID)
 		}
-		// NDEATH with current bdSeq (R69-5 — NOT 0; LWT carries 0 per R69-4).
+		// A clean disconnect makes the broker discard the will, so publish it.
 		ndeathData, err := BuildNDEATH(e.bdSeq.Load())
 		if err == nil {
 			err = e.publish(context.Background(), nodeTopic(e.groupID, e.nodeID, "NDEATH"), 1, ndeathData)
@@ -226,40 +249,68 @@ func (e *EdgeNode) Stop() error {
 }
 
 // Reload replaces the device list with the PLCs in cfg; only cfg.PLCs is used.
-// While online, removed devices get a DDEATH and the node is born again with
-// the new list; otherwise the next connection publishes it. An unchanged list
-// is a no-op.
+// Removed devices get a DDEATH. New and changed ones are born when the PLC
+// manager, reloaded after this node, reports their connection.
 func (e *EdgeNode) Reload(cfg *config.Config) {
-	devices := DevicesFromConfig(cfg.PLCs)
-
 	e.pubMu.Lock()
 	defer e.pubMu.Unlock()
-	if reflect.DeepEqual(devices, e.devices) {
-		return
-	}
 	old := e.devices
-	e.devices = devices
+	e.devices = DevicesFromConfig(cfg.PLCs)
 	if e.sm.State() != Online {
 		return
 	}
 	for _, dev := range old {
-		if !e.hasDevice(dev.DeviceID) {
+		if !slices.ContainsFunc(e.devices, func(d DeviceConfig) bool { return d.DeviceID == dev.DeviceID }) {
 			e.publishDDEATH(dev.DeviceID)
 		}
 	}
-	if err := e.publishBirths(context.Background()); err != nil {
-		e.log.Error("sparkplug: birth after reload failed", slog.String("err", err.Error()))
+}
+
+// HandlePLCConnection records that a PLC connected or disconnected; its DBIRTH
+// or DDEATH follows from the publisher goroutine. Report a connection after the
+// first scan, so the DBIRTH carries values. It never blocks.
+func (e *EdgeNode) HandlePLCConnection(plcName string, connected bool) {
+	e.plcMu.Lock()
+	if connected {
+		e.lastConn++
+		e.sessions[plcName] = e.lastConn
+	} else {
+		delete(e.sessions, plcName)
+		delete(e.values, plcName)
+	}
+	e.plcMu.Unlock()
+
+	select {
+	case e.devicesCh <- struct{}{}:
+	default: // one pending signal is enough
 	}
 }
 
-// hasDevice reports whether id is a current device. The caller holds pubMu.
-func (e *EdgeNode) hasDevice(id string) bool {
+// session returns the number of the current connection of a PLC, 0 if none.
+func (e *EdgeNode) session(plcName string) uint64 {
+	e.plcMu.Lock()
+	defer e.plcMu.Unlock()
+	return e.sessions[plcName]
+}
+
+// syncDevices publishes the births and deaths needed for the hosts to see the
+// PLCs as they are now. A PLC that reconnected gets both.
+func (e *EdgeNode) syncDevices() {
+	e.pubMu.Lock()
+	defer e.pubMu.Unlock()
+	if e.sm.State() != Online {
+		return // the next connection publishes them
+	}
 	for _, dev := range e.devices {
-		if dev.DeviceID == id {
-			return true
+		session := e.session(dev.DeviceID)
+		if e.born[dev.DeviceID].session == session {
+			continue
+		}
+		e.publishDDEATH(dev.DeviceID)
+		if session != 0 {
+			e.publishDBIRTH(context.Background(), dev, session)
 		}
 	}
-	return false
 }
 
 // publish sends one message, bounded by publishTimeout.
@@ -269,11 +320,44 @@ func (e *EdgeNode) publish(ctx context.Context, topic string, qos byte, data []b
 	return e.client.Publish(ctx, topic, qos, false, data)
 }
 
-// publishDDEATH announces that a device is gone. The caller holds pubMu.
+// publishDBIRTH announces a device with its tags and their current values. The
+// caller holds pubMu.
+func (e *EdgeNode) publishDBIRTH(ctx context.Context, dev DeviceConfig, session uint64) {
+	e.plcMu.Lock()
+	values := maps.Clone(e.values[dev.DeviceID])
+	e.plcMu.Unlock()
+
+	data, err := BuildDBIRTH(dev.Tags, values, e.seq.Next())
+	if err == nil {
+		err = e.publish(ctx, deviceTopic(e.groupID, e.nodeID, dev.DeviceID, "DBIRTH"), 0, data)
+	}
+	if err != nil {
+		e.log.Error("sparkplug: DBIRTH error", slog.String("device", dev.DeviceID), slog.String("err", err.Error()))
+		return
+	}
+
+	tags := make(map[string]TagDef, len(dev.Tags))
+	for _, tag := range dev.Tags {
+		tags[tag.Name] = tag
+	}
+	e.born[dev.DeviceID] = bornDevice{session: session, tags: tags}
+	// Consumers that ignore births still need every value as DDATA (#60). This
+	// also forgets updates recorded as sent but dropped for lack of a birth.
+	for _, tag := range dev.Tags {
+		e.cov.Forget(covKey(dev.DeviceID, tag.Name))
+	}
+}
+
+// publishDDEATH announces that a device is gone, unless it was not born. The
+// caller holds pubMu.
 func (e *EdgeNode) publishDDEATH(deviceID string) {
+	if _, ok := e.born[deviceID]; !ok {
+		return
+	}
+	delete(e.born, deviceID)
 	data, err := BuildDDEATH(deviceID, e.seq.Next())
 	if err == nil {
-		err = e.publish(context.Background(), deviceTopic(e.groupID, e.nodeID, deviceID, "DDEATH"), 1, data)
+		err = e.publish(context.Background(), deviceTopic(e.groupID, e.nodeID, deviceID, "DDEATH"), 0, data)
 	}
 	if err != nil {
 		e.log.Warn("sparkplug: DDEATH error", slog.String("device", deviceID), slog.String("err", err.Error()))
@@ -281,15 +365,23 @@ func (e *EdgeNode) publishDDEATH(deviceID string) {
 }
 
 // HandleTagUpdate sends a tag update to the publisher goroutine.
-// If the edge node is not ONLINE or the channel is full, the update is dropped.
+// The value is always kept for the next DBIRTH, but if the edge node is not
+// ONLINE or the channel is full no DDATA is sent.
 // With ChangeOnValue enabled, updates that do not differ from the last value
 // sent for the tag (beyond its deadband) are suppressed; a dropped update does
 // not count as sent, so it is retried on the next scan.
 func (e *EdgeNode) HandleTagUpdate(u TagUpdate) {
+	e.plcMu.Lock()
+	if e.values[u.PLCName] == nil {
+		e.values[u.PLCName] = make(map[string]TagUpdate)
+	}
+	e.values[u.PLCName][u.Tag] = u
+	e.plcMu.Unlock()
+
 	if e.sm.State() != Online {
 		return
 	}
-	sample := cov.Sample{Key: u.PLCName + "/" + u.Tag, Value: u.Value, Quality: u.Quality, Deadband: u.Deadband}
+	sample := cov.Sample{Key: covKey(u.PLCName, u.Tag), Value: u.Value, Quality: u.Quality, Deadband: u.Deadband}
 	e.cov.Offer(sample, func() bool {
 		if e.sm.State() != Online {
 			return false // went offline meanwhile: not sent
@@ -310,7 +402,7 @@ func (e *EdgeNode) HandleTagUpdate(u TagUpdate) {
 func (e *EdgeNode) establish(ctx context.Context, resubscribe bool) error {
 	e.sm.Transition(EventConnectAttempt)
 	if !e.client.IsConnected() {
-		if err := e.client.Connect(ctx); err != nil {
+		if err := e.connect(ctx); err != nil {
 			e.sm.Transition(EventConnectFail)
 			return err
 		}
@@ -333,38 +425,46 @@ func (e *EdgeNode) establish(ctx context.Context, resubscribe bool) error {
 	return nil
 }
 
-// publishBirths publishes NBIRTH + all DBIRTHs and transitions SM to Online.
-// Called on every connection, on NCMD rebirth and on Reload; the caller holds
-// pubMu. bdSeq is incremented each time (R69-2, R69-3).
-func (e *EdgeNode) publishBirths(ctx context.Context) error {
-	bdSeqVal := e.bdSeq.Add(1)
-
-	var allTags []TagDef
-	for _, dev := range e.devices {
-		allTags = append(allTags, dev.Tags...)
+// connect opens a new MQTT session whose will is the NDEATH of that session.
+// The number starts at 0 and goes up by one per session, wrapping after 255.
+func (e *EdgeNode) connect(ctx context.Context) error {
+	bdSeq := e.nextBdSeq
+	will, err := BuildNDEATH(bdSeq)
+	if err != nil {
+		return fmt.Errorf("sparkplug: NDEATH encode: %w", err)
 	}
-	nbirthData, err := BuildNBIRTH(&e.seq, allTags, bdSeqVal)
+	e.client.SetWill(nodeTopic(e.groupID, e.nodeID, "NDEATH"), will, 1, false)
+	if err := e.client.Connect(ctx); err != nil {
+		return err
+	}
+	e.bdSeq.Store(bdSeq)
+	e.nextBdSeq = (bdSeq + 1) % 256
+	return nil
+}
+
+// publishBirths publishes NBIRTH, then the DBIRTH of every connected PLC, and
+// transitions SM to Online. Called on every connection and on NCMD rebirth; the
+// caller holds pubMu. bdSeq does not change: the session is the same.
+func (e *EdgeNode) publishBirths(ctx context.Context) error {
+	clear(e.born) // an NBIRTH starts over: hosts forget the devices
+	nbirthData, err := BuildNBIRTH(&e.seq, e.bdSeq.Load())
 	if err != nil {
 		return fmt.Errorf("sparkplug: NBIRTH encode: %w", err)
 	}
-	if err := e.publish(ctx, nodeTopic(e.groupID, e.nodeID, "NBIRTH"), 1, nbirthData); err != nil {
+	if err := e.publish(ctx, nodeTopic(e.groupID, e.nodeID, "NBIRTH"), 0, nbirthData); err != nil {
 		return fmt.Errorf("sparkplug: NBIRTH: %w", err)
 	}
 
 	for _, dev := range e.devices {
-		dbirthData, err := BuildDBIRTH(dev.DeviceID, map[string]any{}, e.seq.Next())
-		if err == nil {
-			err = e.publish(ctx, deviceTopic(e.groupID, e.nodeID, dev.DeviceID, "DBIRTH"), 1, dbirthData)
-		}
-		if err != nil {
-			e.log.Error("sparkplug: DBIRTH error", slog.String("device", dev.DeviceID), slog.String("err", err.Error()))
+		if session := e.session(dev.DeviceID); session != 0 {
+			e.publishDBIRTH(ctx, dev, session)
 		}
 	}
 
 	e.sm.Transition(EventConnectSuccess)
-	// Births carry no values, so every tag must be re-sent as DDATA (#60).
-	// Reset after going Online: an update recorded as sent while the node was
-	// still offline (and then dropped by publishLoop) is forgotten here.
+	// Re-send every tag as DDATA (#60). Reset after going Online: an update
+	// recorded as sent while the node was still offline (and then dropped by
+	// publishLoop) is forgotten here.
 	e.cov.Reset()
 	return nil
 }
@@ -460,7 +560,7 @@ func (e *EdgeNode) handleNCMD(_ string, payload []byte) {
 		return
 	}
 	for _, m := range p.Metrics {
-		if m.Name != nil && *m.Name == "Node Control/Rebirth" {
+		if m.Name != nil && *m.Name == rebirthMetric {
 			if v, ok := m.Value.(*pb.Payload_Metric_BooleanValue); ok && v.BooleanValue {
 				e.log.Info("sparkplug: rebirth requested via NCMD")
 				// Rebirth: republish births only — do NOT resubscribe (R68-1).
@@ -512,21 +612,24 @@ func (e *EdgeNode) publishLoop() {
 		select {
 		case <-e.done:
 			return
+		case <-e.devicesCh:
+			e.syncDevices()
 		case u := <-e.updates:
 			e.publishUpdate(u)
 		}
 	}
 }
 
-// publishUpdate sends one DDATA. Updates of a device that has no DBIRTH (its
-// PLC was just removed) are dropped, as Sparkplug requires.
+// publishUpdate sends one DDATA. An update whose tag is not in a current DBIRTH
+// is dropped, as Sparkplug requires; its value goes in the next DBIRTH.
 func (e *EdgeNode) publishUpdate(u TagUpdate) {
 	e.pubMu.Lock()
 	defer e.pubMu.Unlock()
-	if e.sm.State() != Online || !e.hasDevice(u.PLCName) {
+	tag, ok := e.born[u.PLCName].tags[u.Tag]
+	if e.sm.State() != Online || !ok {
 		return
 	}
-	data, err := BuildDDATA([]TagUpdate{u}, e.seq.Next())
+	data, err := BuildDDATA(tag, u, e.seq.Next())
 	if err != nil {
 		e.log.Warn("sparkplug: DDATA encode error", slog.String("tag", u.Tag), slog.String("err", err.Error()))
 		return
@@ -535,6 +638,9 @@ func (e *EdgeNode) publishUpdate(u TagUpdate) {
 		e.log.Warn("sparkplug: DDATA publish error", slog.String("tag", u.Tag), slog.String("err", err.Error()))
 	}
 }
+
+// covKey identifies a tag in the change-on-value filter.
+func covKey(plcName, tag string) string { return plcName + "/" + tag }
 
 func nodeTopic(group, node, verb string) string {
 	return fmt.Sprintf("spBv1.0/%s/%s/%s", group, verb, node)

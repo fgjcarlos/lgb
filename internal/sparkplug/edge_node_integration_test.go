@@ -56,9 +56,6 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 		Client: mqtt.NewClient(mqtt.Options{
 			BrokerURL:    testutil.MQTTBroker(),
 			ClientID:     "test-lifecycle",
-			WillTopic:    "spBv1.0/" + group + "/NDEATH/lgb-test",
-			WillPayload:  []byte{0x01},
-			WillQoS:      1,
 			CleanSession: true,
 		}),
 		Devices: []sparkplug.DeviceConfig{
@@ -68,6 +65,7 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 		},
 	})
 
+	en.HandlePLCConnection("plc-a", true)
 	if err := en.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

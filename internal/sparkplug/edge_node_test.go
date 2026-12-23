@@ -3,6 +3,7 @@ package sparkplug_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -37,6 +38,15 @@ type mockMQTTClient struct {
 	// connectBlock, if non-nil, is received before Connect returns.
 	// Close the channel to unblock. Used in tests to control reconnect timing.
 	connectBlock chan struct{}
+	will         willCall   // set for the next Connect
+	wills        []willCall // sent by each Connect
+}
+
+type willCall struct {
+	Topic    string
+	Payload  []byte
+	QoS      byte
+	Retained bool
 }
 
 type publishCall struct {
@@ -60,6 +70,7 @@ func (m *mockMQTTClient) Connect(ctx context.Context) error {
 
 	m.mu.Lock()
 	m.connected = true
+	m.wills = append(m.wills, m.will)
 	fn := m.onConnect
 	m.mu.Unlock()
 	if fn != nil {
@@ -133,6 +144,18 @@ func (m *mockMQTTClient) SetConnectionLost(fn func(error)) {
 	m.onConnLost = fn
 }
 
+func (m *mockMQTTClient) SetWill(topic string, payload []byte, qos byte, retained bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.will = willCall{topic, payload, qos, retained}
+}
+
+func (m *mockMQTTClient) sentWills() []willCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.wills)
+}
+
 func (m *mockMQTTClient) simulateConnectionLost(err error) {
 	m.mu.Lock()
 	m.connected = false
@@ -193,6 +216,7 @@ func TestEdgeNode_Start_PublishesNBIRTHAndDBIRTH(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	en.HandlePLCConnection("plc-a", true)
 	if err := en.Start(ctx); err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
@@ -232,6 +256,7 @@ func TestEdgeNode_Stop_PublishesDDEATHAndDisconnects(t *testing.T) {
 	})
 
 	ctx := context.Background()
+	en.HandlePLCConnection("plc-a", true)
 	if err := en.Start(ctx); err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
@@ -265,11 +290,12 @@ func TestEdgeNode_HandleTagUpdate_WhenOnline(t *testing.T) {
 		NodeID:  "lgb-1",
 		Client:  mc,
 		Devices: []sparkplug.DeviceConfig{
-			{DeviceID: "plc-a"},
+			{DeviceID: "plc-a", Tags: []sparkplug.TagDef{{Name: "Motor.Speed", SparkplugType: "Float"}}},
 		},
 	})
 
 	ctx := context.Background()
+	en.HandlePLCConnection("plc-a", true)
 	if err := en.Start(ctx); err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
@@ -432,6 +458,7 @@ func TestEdgeNode_NCMD_Rebirth_TriggersNBIRTH(t *testing.T) {
 	})
 
 	ctx := context.Background()
+	en.HandlePLCConnection("plc-a", true)
 	if err := en.Start(ctx); err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
@@ -869,43 +896,6 @@ func TestEdgeNode_NBIRTH_ContainsBdSeqMetric(t *testing.T) {
 	}
 }
 
-// TestEdgeNode_LWT_BdSeqIsZero verifies R69-4:
-// the LWT NDEATH payload must carry bdSeq=0 (accepted paho limitation).
-// This test validates BuildNDEATH(0) produces the correct payload shape.
-func TestEdgeNode_LWT_BdSeqIsZero(t *testing.T) {
-	t.Parallel()
-	data, err := sparkplug.BuildNDEATH(0)
-	if err != nil {
-		t.Fatalf("BuildNDEATH(0): %v", err)
-	}
-
-	var payload pb.Payload
-	if err := proto.Unmarshal(data, &payload); err != nil {
-		t.Fatalf("unmarshal NDEATH: %v", err)
-	}
-
-	if len(payload.Metrics) == 0 {
-		t.Fatal("NDEATH payload has no metrics")
-	}
-	var bdSeqVal uint64
-	found := false
-	for _, m := range payload.Metrics {
-		if m.Name != nil && *m.Name == "bdSeq" {
-			found = true
-			if lv, ok := m.Value.(*pb.Payload_Metric_LongValue); ok {
-				bdSeqVal = lv.LongValue
-			}
-			break
-		}
-	}
-	if !found {
-		t.Fatal("NDEATH has no 'bdSeq' metric")
-	}
-	if bdSeqVal != 0 {
-		t.Errorf("LWT NDEATH bdSeq = %d; want 0 (frozen, accepted paho limitation)", bdSeqVal)
-	}
-}
-
 // TestEdgeNode_Stop_PublishesNDEATH_CorrectOrder verifies R69-5:
 // Stop must publish: DDEATHs → NDEATH → Disconnect, in that order.
 // NDEATH.bdSeq must equal the current bdSeq (not 0).
@@ -923,6 +913,8 @@ func TestEdgeNode_Stop_PublishesNDEATH_CorrectOrder(t *testing.T) {
 	})
 
 	ctx := context.Background()
+	en.HandlePLCConnection("plc-a", true)
+	en.HandlePLCConnection("plc-b", true)
 	if err := en.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

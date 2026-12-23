@@ -104,6 +104,16 @@ func (f *Filter) Reset() {
 	clear(f.last)
 }
 
+// Forget is Reset for a single key.
+func (f *Filter) Forget(key string) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.last, key)
+}
+
 func (f *Filter) heartbeatDue(prev entry, now time.Time) bool {
 	return f.heartbeat > 0 && now.Sub(prev.at) >= f.heartbeat
 }

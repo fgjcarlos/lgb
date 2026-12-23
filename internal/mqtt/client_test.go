@@ -13,27 +13,8 @@ var _ mqtt.Client = (*mqtt.PahoClient)(nil)
 func TestNewClient_SetOrderMattersFalse(t *testing.T) {
 	t.Parallel()
 	opts := mqtt.Options{
-		BrokerURL:   "tcp://localhost:1883",
-		ClientID:    "test",
-		WillTopic:   "spBv1.0/group/NDEATH/node",
-		WillPayload: []byte{0x01},
-		WillQoS:     1,
-	}
-	c := mqtt.NewClient(opts)
-	if c == nil {
-		t.Fatal("NewClient returned nil")
-	}
-}
-
-func TestNewClient_WillConfigured(t *testing.T) {
-	t.Parallel()
-	opts := mqtt.Options{
-		BrokerURL:   "tcp://localhost:1883",
-		ClientID:    "test",
-		WillTopic:   "spBv1.0/plant-a/NDEATH/lgb-1",
-		WillPayload: []byte{0x0a, 0x0b},
-		WillQoS:     1,
-		WillRetain:  false,
+		BrokerURL: "tcp://localhost:1883",
+		ClientID:  "test",
 	}
 	c := mqtt.NewClient(opts)
 	if c == nil {
@@ -44,11 +25,8 @@ func TestNewClient_WillConfigured(t *testing.T) {
 func TestConnect_CancelledContext(t *testing.T) {
 	t.Parallel()
 	opts := mqtt.Options{
-		BrokerURL:   "tcp://localhost:19999",
-		ClientID:    "test-cancelled",
-		WillTopic:   "spBv1.0/g/NDEATH/n",
-		WillPayload: []byte{0x01},
-		WillQoS:     1,
+		BrokerURL: "tcp://localhost:19999",
+		ClientID:  "test-cancelled",
 	}
 	c := mqtt.NewClient(opts)
 
@@ -67,11 +45,8 @@ func TestConnect_CancelledContext(t *testing.T) {
 func TestPublish_WhenNotConnected(t *testing.T) {
 	t.Parallel()
 	opts := mqtt.Options{
-		BrokerURL:   "tcp://localhost:19999",
-		ClientID:    "test-not-connected",
-		WillTopic:   "spBv1.0/g/NDEATH/n",
-		WillPayload: []byte{0x01},
-		WillQoS:     1,
+		BrokerURL: "tcp://localhost:19999",
+		ClientID:  "test-not-connected",
 	}
 	c := mqtt.NewClient(opts)
 

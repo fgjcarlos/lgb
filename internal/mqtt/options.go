@@ -21,8 +21,4 @@ type Options struct {
 	QoS                   byte
 	KeepAlive             time.Duration
 	CleanSession          bool
-	WillTopic             string
-	WillPayload           []byte
-	WillQoS               byte
-	WillRetain            bool
 }

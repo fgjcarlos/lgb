@@ -20,6 +20,8 @@ import (
 type configValidateOutput struct {
 	Valid  bool     `json:"valid"`
 	Errors []string `json:"errors,omitempty"`
+	// Warnings do not make the configuration invalid.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // NewConfigValidateCmd returns the config validate subcommand.
@@ -54,10 +56,24 @@ func runConfigValidateTo(d *Deps, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	unknown, err := config.UnknownKeys(d.ConfigPath)
+	if err != nil {
+		return err
+	}
+	var warnings []string
+	for _, key := range unknown {
+		warnings = append(warnings, fmt.Sprintf("%s: unknown setting, check its spelling and letter case", key))
+	}
+	if !d.JSON {
+		for _, w := range warnings {
+			fmt.Fprintf(stderr, "warning: %s\n", w)
+		}
+	}
+
 	if err := cfg.Validate(); err != nil {
 		violations := extractViolations(err)
 		if d.JSON {
-			out := configValidateOutput{Valid: false, Errors: violations}
+			out := configValidateOutput{Valid: false, Errors: violations, Warnings: warnings}
 			_ = json.NewEncoder(stdout).Encode(out)
 		} else {
 			for _, v := range violations {
@@ -68,7 +84,7 @@ func runConfigValidateTo(d *Deps, stdout, stderr io.Writer) error {
 	}
 
 	if d.JSON {
-		out := configValidateOutput{Valid: true}
+		out := configValidateOutput{Valid: true, Warnings: warnings}
 		return json.NewEncoder(stdout).Encode(out)
 	}
 	fmt.Fprintln(stdout, "config OK")

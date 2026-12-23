@@ -31,7 +31,7 @@ services:
       dockerfile: docker/Dockerfile.dev
     depends_on:
       plcsim:
-        condition: service_healthy
+        condition: service_started
       mqtt:
         condition: service_started
     volumes:
@@ -67,13 +67,8 @@ services:
       - "44818:44818"
     networks:
       - lgb-dev
-    healthcheck:
-      # TCP probe — verifies the CIP port is accepting connections.
-      test: ["CMD-SHELL", "echo > /dev/tcp/localhost/44818 || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-      start_period: 10s
+    # No healthcheck: the distroless image has no shell to run one, and the
+    # gateway retries its PLC connections on its own.
 
   mqtt:
     image: eclipse-mosquitto:2

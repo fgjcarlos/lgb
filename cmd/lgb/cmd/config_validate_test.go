@@ -144,3 +144,30 @@ opcua:
 		t.Errorf("expected output to mention OPC UA cert/key path errors, got stdout=%q stderr=%q", stdout, stderr)
 	}
 }
+
+// TestConfigValidate_WarnsAboutUnknownSettings: a misspelled setting is
+// reported, and does not make the configuration invalid.
+func TestConfigValidate_WarnsAboutUnknownSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lgb.yaml")
+	if err := os.WriteFile(path, []byte("historian:\n  retencion: 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := runConfigValidateTo(&Deps{ConfigPath: path}, &stdout, &stderr); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "historian.retencion") {
+		t.Errorf("stderr = %q; want a warning about historian.retencion", stderr.String())
+	}
+	stdout.Reset()
+	if err := runConfigValidateTo(&Deps{ConfigPath: path, JSON: true}, &stdout, &stderr); err != nil {
+		t.Fatalf("validate --json: %v", err)
+	}
+	var out configValidateOutput
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Valid || len(out.Warnings) != 1 {
+		t.Errorf("JSON output = %+v; want valid with one warning", out)
+	}
+}

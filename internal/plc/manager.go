@@ -449,36 +449,17 @@ func (m *Manager) runWorker(ctx context.Context, name string, d Driver, plcCfg c
 					continue
 				}
 				value := deref(dest)
-				// Determine quality for this successful read.
-				quality := "good"
-				prev := lastQuality[tag.Name]
-				// R70-4/R70-5: always emit when quality transitions from bad to good,
-				// even if the value is numerically unchanged.
-				if prev == "bad" || prev == "" {
-					// First read or recovery: emit unconditionally.
-					update := TagUpdate{
-						PLCName:   name,
-						Tag:       tag.Name,
-						Value:     value,
-						Timestamp: time.Now(),
-						Quality:   quality,
-						Deadband:  deadband,
-					}
-					m.emitTagUpdate(update)
-					lastQuality[tag.Name] = quality
-				} else {
-					// Steady state: emit normally.
-					update := TagUpdate{
-						PLCName:   name,
-						Tag:       tag.Name,
-						Value:     value,
-						Timestamp: time.Now(),
-						Quality:   quality,
-						Deadband:  deadband,
-					}
-					m.emitTagUpdate(update)
-					lastQuality[tag.Name] = quality
-				}
+				// Every good read is emitted; each consumer applies its own
+				// change-on-value filter.
+				m.emitTagUpdate(TagUpdate{
+					PLCName:   name,
+					Tag:       tag.Name,
+					Value:     value,
+					Timestamp: time.Now(),
+					Quality:   "good",
+					Deadband:  deadband,
+				})
+				lastQuality[tag.Name] = "good"
 			}
 			status.recordScan(scanStart, time.Now())
 			// After the scan: its values are already with the tag callbacks.

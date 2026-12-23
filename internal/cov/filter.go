@@ -57,9 +57,6 @@ type Filter struct {
 	now       func() time.Time
 }
 
-// NewFilter returns an empty Filter without heartbeat.
-func NewFilter() *Filter { return NewHeartbeatFilter(0) }
-
 // NewHeartbeatFilter returns an empty Filter that also delivers an unchanged
 // value when nothing was delivered for its key within heartbeat. A heartbeat
 // <= 0 disables it.

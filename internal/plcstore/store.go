@@ -78,7 +78,6 @@ CREATE TABLE IF NOT EXISTS plcs (
     slot           INTEGER NOT NULL DEFAULT 0,
     socket_timeout TEXT    NOT NULL DEFAULT '',
     scan_rate      TEXT    NOT NULL DEFAULT '',
-    keep_alive     INTEGER NOT NULL DEFAULT 0,
     path           TEXT    NOT NULL DEFAULT '',
     retention_days INTEGER NOT NULL DEFAULT 0,
     created_at     INTEGER NOT NULL,
@@ -144,7 +143,7 @@ CREATE TABLE IF NOT EXISTS plc_tags (
 // List returns all PLCs ordered by name, each with their tags populated.
 func (s *Store) List(ctx context.Context) ([]config.PLC, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, address, slot, socket_timeout, scan_rate, keep_alive, path, retention_days
+		`SELECT id, name, address, slot, socket_timeout, scan_rate, path, retention_days
 		   FROM plcs ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -156,12 +155,10 @@ func (s *Store) List(ctx context.Context) ([]config.PLC, error) {
 	for rows.Next() {
 		var p config.PLC
 		var id int64
-		var keepAlive int
 		if err := rows.Scan(&id, &p.Name, &p.Address, &p.Slot,
-			&p.SocketTimeout, &p.ScanRate, &keepAlive, &p.Path, &p.RetentionDays); err != nil {
+			&p.SocketTimeout, &p.ScanRate, &p.Path, &p.RetentionDays); err != nil {
 			return nil, err
 		}
-		p.KeepAlive = keepAlive != 0
 		plcs = append(plcs, p)
 		ids = append(ids, id)
 	}
@@ -185,19 +182,17 @@ func (s *Store) List(ctx context.Context) ([]config.PLC, error) {
 func (s *Store) Get(ctx context.Context, name string) (config.PLC, error) {
 	var p config.PLC
 	var id int64
-	var keepAlive int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, address, slot, socket_timeout, scan_rate, keep_alive, path, retention_days
+		`SELECT id, name, address, slot, socket_timeout, scan_rate, path, retention_days
 		   FROM plcs WHERE name = ?`, name).
 		Scan(&id, &p.Name, &p.Address, &p.Slot,
-			&p.SocketTimeout, &p.ScanRate, &keepAlive, &p.Path, &p.RetentionDays)
+			&p.SocketTimeout, &p.ScanRate, &p.Path, &p.RetentionDays)
 	if errors.Is(err, sql.ErrNoRows) {
 		return config.PLC{}, ErrPLCNotFound
 	}
 	if err != nil {
 		return config.PLC{}, err
 	}
-	p.KeepAlive = keepAlive != 0
 
 	tags, err := s.listTags(ctx, id)
 	if err != nil {
@@ -218,10 +213,10 @@ func (s *Store) Create(ctx context.Context, p config.PLC) error {
 
 	now := time.Now().UTC().Unix()
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO plcs(name, address, slot, socket_timeout, scan_rate, keep_alive, path, retention_days, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO plcs(name, address, slot, socket_timeout, scan_rate, path, retention_days, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.Name, p.Address, p.Slot, p.SocketTimeout, p.ScanRate,
-		sqlutil.BoolToInt(p.KeepAlive), p.Path, p.RetentionDays, now, now)
+		p.Path, p.RetentionDays, now, now)
 	if err != nil {
 		if sqlutil.IsUniqueViolation(err) {
 			return ErrPLCAlreadyExists
@@ -249,10 +244,10 @@ func (s *Store) Update(ctx context.Context, name string, p config.PLC) error {
 	res, err := tx.ExecContext(ctx,
 		`UPDATE plcs
 		    SET name = ?, address = ?, slot = ?, socket_timeout = ?, scan_rate = ?,
-		        keep_alive = ?, path = ?, retention_days = ?, updated_at = ?
+		        path = ?, retention_days = ?, updated_at = ?
 		  WHERE name = ?`,
 		p.Name, p.Address, p.Slot, p.SocketTimeout, p.ScanRate,
-		sqlutil.BoolToInt(p.KeepAlive), p.Path, p.RetentionDays, now, name)
+		p.Path, p.RetentionDays, now, name)
 	if err != nil {
 		if sqlutil.IsUniqueViolation(err) {
 			return ErrPLCAlreadyExists
@@ -344,10 +339,10 @@ func (s *Store) Seed(ctx context.Context, plcs []config.PLC) error {
 	now := time.Now().UTC().Unix()
 	for _, p := range plcs {
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO plcs(name, address, slot, socket_timeout, scan_rate, keep_alive, path, retention_days, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO plcs(name, address, slot, socket_timeout, scan_rate, path, retention_days, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			p.Name, p.Address, p.Slot, p.SocketTimeout, p.ScanRate,
-			sqlutil.BoolToInt(p.KeepAlive), p.Path, p.RetentionDays, now, now)
+			p.Path, p.RetentionDays, now, now)
 		if err != nil {
 			return err
 		}

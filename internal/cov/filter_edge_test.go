@@ -27,7 +27,7 @@ func TestFilterEdgeCases(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			f := cov.NewFilter()
+			f := cov.NewHeartbeatFilter(0)
 			f.Offer(cov.Sample{Key: "k", Value: c.prev, Deadband: c.db}, always)
 			if got := f.Offer(cov.Sample{Key: "k", Value: c.val, Deadband: c.db}, always); got != c.want {
 				t.Errorf("got %v want %v", got, c.want)

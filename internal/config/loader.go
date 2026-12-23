@@ -29,7 +29,6 @@ import (
 // defaults contains compiled-in default values for every field.
 // These are applied first so later providers can selectively override.
 var defaults = map[string]interface{}{
-	"gateway.id":               "lgb-1",
 	"gateway.logLevel":         "info",
 	"gateway.logFormat":        "text",
 	"server.httpAddr":          ":8080",
@@ -43,16 +42,12 @@ var defaults = map[string]interface{}{
 	"historian.retentionDays":  90,
 	"backup.interval":          "24h",
 	// MQTT/Sparkplug defaults (SPK-CFG-2.1).
-	"mqtt.qos":          1,
 	"mqtt.keepAlive":    "30s",
 	"mqtt.cleanSession": true,
 	// Change-on-value per consumer (#60): historian keeps one sample per scan.
 	"changeOnValue.sparkplug": true,
 	"changeOnValue.realtime":  true,
 	"changeOnValue.historian": false,
-	// PLCSim probe defaults: Docker Compose service name + EtherNet/IP port.
-	// Override via LGB_PLCSIM_ADDR or plcsim.addr YAML field.
-	"plcsim.addr": "plcsim:44818",
 }
 
 // envKeyMap maps uppercase env var suffixes (after stripping LGB_) to
@@ -205,35 +200,14 @@ func Load(path string) (*Config, error) {
 	// Apply per-PLC defaults for fields that koanf confmap cannot set on slice elements.
 	// Per design §7 and tasks risk note: koanf confmap defaults do not propagate into
 	// slice entries, so we apply them post-unmarshal.
-	//
-	// We pass the raw koanf instance so applyPLCDefaults can inspect which keys were
-	// explicitly set by the user vs. left absent (important for bool fields where the
-	// Go zero value and the "absent" state are indistinguishable from the struct alone).
-	applyPLCDefaults(&cfg, k)
+	applyPLCDefaults(&cfg)
 
 	return &cfg, nil
 }
 
-// applyPLCDefaults sets compiled-in default values on PLC slice entries for
-// optional fields that were not explicitly set in YAML or env vars. This is
-// necessary because koanf confmap providers operate on top-level dot-notation
-// keys and cannot seed per-element slice defaults (PLC-CFG-1.1).
-//
-// The koanf instance k is used to read the raw plcs slice and detect which
-// fields were explicitly provided (keyed in the raw map) vs. absent. This
-// allows correct defaulting of bool fields like KeepAlive whose Go zero value
-// (false) is different from the desired default (true).
-//
-// Defaults applied:
-//   - SocketTimeout: "5s"  (connect/read deadline)
-//   - ScanRate:      "1s"  (tag polling interval)
-//   - KeepAlive:     true  (TCP keep-alive, only when key is absent from YAML/env)
-//   - Slot:          0     (CompactLogix default backplane slot — zero is valid default)
-func applyPLCDefaults(cfg *Config, k *koanf.Koanf) {
-	// Read the raw PLC slice from koanf so we can inspect which keys were set.
-	// koanf stores the slice as []interface{} where each element is map[string]interface{}.
-	rawPLCs := extractRawPLCMaps(k)
-
+// applyPLCDefaults sets the defaults of optional PLC fields that were left
+// empty. koanf cannot seed the elements of a slice (PLC-CFG-1.1).
+func applyPLCDefaults(cfg *Config) {
 	for i := range cfg.PLCs {
 		if cfg.PLCs[i].SocketTimeout == "" {
 			cfg.PLCs[i].SocketTimeout = "5s"
@@ -241,40 +215,7 @@ func applyPLCDefaults(cfg *Config, k *koanf.Koanf) {
 		if cfg.PLCs[i].ScanRate == "" {
 			cfg.PLCs[i].ScanRate = "1s"
 		}
-		// KeepAlive: default to true only when the key was NOT explicitly set in
-		// the YAML/env source. We detect this by checking if "keepAlive" is present
-		// in the raw map for this PLC entry. If absent, the user did not set it
-		// and we apply the default. If present (even as false), we preserve it.
-		if i < len(rawPLCs) {
-			if _, keySet := rawPLCs[i]["keepAlive"]; !keySet {
-				cfg.PLCs[i].KeepAlive = true
-			}
-		} else {
-			// No raw data for this index (should not happen), apply default.
-			cfg.PLCs[i].KeepAlive = true
-		}
 	}
-}
-
-// extractRawPLCMaps reads the raw "plcs" value from koanf and returns it as a
-// slice of string→interface maps, one per PLC entry. Returns nil if the key is
-// absent or has an unexpected type.
-func extractRawPLCMaps(k *koanf.Koanf) []map[string]interface{} {
-	raw := k.Get("plcs")
-	if raw == nil {
-		return nil
-	}
-	slice, ok := raw.([]interface{})
-	if !ok {
-		return nil
-	}
-	result := make([]map[string]interface{}, 0, len(slice))
-	for _, item := range slice {
-		if m, ok := item.(map[string]interface{}); ok {
-			result = append(result, m)
-		}
-	}
-	return result
 }
 
 // splitEnvList comma-splits a list-valued env var, dropping blank entries.

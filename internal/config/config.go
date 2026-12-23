@@ -1,5 +1,5 @@
-// Package config provides the typed configuration schema, loader, validator,
-// hot-reload watcher, and secret redaction for the LGB gateway.
+// Package config provides the typed configuration schema, loader, validator
+// and secret redaction for the LGB gateway.
 //
 // # Secret Convention
 //
@@ -8,6 +8,7 @@
 // variables following the pattern LGB_{SECTION_UPPER}_{FIELD_UPPER}:
 //
 //   - auth.jwtSecret  → LGB_AUTH_JWTSECRET
+//   - server.metricsToken → LGB_SERVER_METRICSTOKEN
 //   - mqtt.password   → LGB_MQTT_PASSWORD
 //   - mqtt.passwordFile → LGB_MQTT_PASSWORDFILE
 //
@@ -49,7 +50,6 @@ type Config struct {
 	Backup    BackupSection    `koanf:"backup"`
 	OPCUA     OPCUASection     `koanf:"opcua"`
 	PLCs      []PLC            `koanf:"plcs"`
-	PLCSim    PLCSimSection    `koanf:"plcsim"`
 
 	ChangeOnValue ChangeOnValueSection `koanf:"changeOnValue"`
 }
@@ -64,19 +64,8 @@ type OPCUASection struct {
 	KeyFile      string `koanf:"keyFile"`
 }
 
-// PLCSimSection holds configuration for the in-process PLC simulator probe.
-// The gateway performs a TCP dial to Addr on startup and logs the result
-// (informational only — does not fail startup). Requirements: MVP-FND-9.3.
-type PLCSimSection struct {
-	// Addr is the TCP address of the plcsim service to probe.
-	// Default: "plcsim:44818" (the Docker Compose service name + EtherNet/IP port).
-	// Override via LGB_PLCSIM_ADDR or the plcsim.addr YAML field.
-	Addr string `koanf:"addr"`
-}
-
 // GatewaySection holds gateway-level settings.
 type GatewaySection struct {
-	ID        string `koanf:"id"`
 	LogLevel  string `koanf:"logLevel"`
 	LogFormat string `koanf:"logFormat"`
 	DataDir   string `koanf:"dataDir"`
@@ -114,6 +103,10 @@ type ServerSection struct {
 	ReadTimeout       string `koanf:"readTimeout"`
 	WriteTimeout      string `koanf:"writeTimeout"`
 	IdleTimeout       string `koanf:"idleTimeout"`
+
+	// MetricsToken is the bearer token a Prometheus scraper sends to /metrics.
+	// Empty keeps the endpoint closed. Set via LGB_SERVER_METRICSTOKEN.
+	MetricsToken string `koanf:"metricsToken" secret:"true"`
 }
 
 // AuthSection holds authentication settings.
@@ -142,7 +135,6 @@ type MQTTSection struct {
 	TLSInsecureSkipVerify bool   `koanf:"tlsInsecureSkipVerify"`
 	GroupID               string `koanf:"groupID"`
 	EdgeNodeID            string `koanf:"edgeNodeID"`
-	QoS                   int    `koanf:"qos"`
 	KeepAlive             string `koanf:"keepAlive"`
 	CleanSession          bool   `koanf:"cleanSession"`
 }
@@ -187,7 +179,6 @@ type PLC struct {
 	Slot          int      `koanf:"slot"`
 	SocketTimeout string   `koanf:"socketTimeout"`
 	ScanRate      string   `koanf:"scanRate"`
-	KeepAlive     bool     `koanf:"keepAlive"`
 	Path          string   `koanf:"path"`
 	Tags          []TagDef `koanf:"tags"`
 	// RetentionDays is the historian retention default for this PLC's tags;
@@ -240,6 +231,9 @@ func HeartbeatInterval(s string) time.Duration {
 	d, _ := time.ParseDuration(s)
 	return max(d, 0)
 }
+
+// minMetricsTokenLen rules out guessable tokens: /metrics has no rate limit.
+const minMetricsTokenLen = 16
 
 // Validate checks the loaded config against schema constraints.
 //
@@ -311,6 +305,10 @@ func (c *Config) Validate() error {
 		default:
 			violations = append(violations, errorf("opcua.securityMode: %q is not one of None|Sign|SignAndEncrypt: %w", c.OPCUA.SecurityMode, ErrConfigInvalid))
 		}
+	}
+
+	if n := len(c.Server.MetricsToken); n > 0 && n < minMetricsTokenLen {
+		violations = append(violations, errorf("server.metricsToken: must have at least %d characters, got %d: %w", minMetricsTokenLen, n, ErrConfigInvalid))
 	}
 
 	// server timeout fields: when non-empty, must parse as positive Go durations (R75-1).
@@ -397,9 +395,6 @@ func (c *Config) Validate() error {
 	}
 
 	// MQTT/Sparkplug validation (SPK-CFG-2.2 through SPK-CFG-2.4).
-	if c.MQTT.QoS < 0 || c.MQTT.QoS > 2 {
-		violations = append(violations, errorf("mqtt.qos: must be 0, 1, or 2, got %d: %w", c.MQTT.QoS, ErrConfigInvalid))
-	}
 	if c.MQTT.KeepAlive != "" {
 		if d, err := time.ParseDuration(c.MQTT.KeepAlive); err != nil {
 			violations = append(violations, errorf("mqtt.keepAlive: %q is not a valid Go duration: %w", c.MQTT.KeepAlive, ErrConfigInvalid))

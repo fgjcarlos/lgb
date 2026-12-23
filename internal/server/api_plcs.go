@@ -37,7 +37,6 @@ type plcResponse struct {
 	Slot          int              `json:"slot"`
 	SocketTimeout string           `json:"socket_timeout"`
 	ScanRate      string           `json:"scan_rate"`
-	KeepAlive     bool             `json:"keep_alive"`
 	Path          string           `json:"path"`
 	Tags          []plcTagResponse `json:"tags"`
 	RetentionDays int              `json:"retention_days"` // historian default, 0 = inherit (#85)
@@ -63,7 +62,6 @@ func plcToResponse(p config.PLC) plcResponse {
 		Slot:          p.Slot,
 		SocketTimeout: p.SocketTimeout,
 		ScanRate:      p.ScanRate,
-		KeepAlive:     p.KeepAlive,
 		Path:          p.Path,
 		Tags:          tags,
 		RetentionDays: p.RetentionDays,
@@ -78,7 +76,6 @@ func decodePLCRequest(r *http.Request) (config.PLC, error) {
 		Slot          int              `json:"slot"`
 		SocketTimeout string           `json:"socket_timeout"`
 		ScanRate      string           `json:"scan_rate"`
-		KeepAlive     bool             `json:"keep_alive"`
 		Path          string           `json:"path"`
 		Tags          []plcTagResponse `json:"tags"`
 		RetentionDays int              `json:"retention_days"`
@@ -104,7 +101,6 @@ func decodePLCRequest(r *http.Request) (config.PLC, error) {
 		Slot:          req.Slot,
 		SocketTimeout: req.SocketTimeout,
 		ScanRate:      req.ScanRate,
-		KeepAlive:     req.KeepAlive,
 		Path:          req.Path,
 		Tags:          tags,
 		RetentionDays: req.RetentionDays,

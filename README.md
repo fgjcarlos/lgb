@@ -212,6 +212,26 @@ settings LGB does not know, such as a misspelled name. The gateway logs the
 same warning when it starts. Changes to the file need a restart; PLCs are
 managed from the web UI and the API after the first start.
 
+### Monitoring
+
+`lgb status --config lgb.yaml` asks the gateway on the same machine for its
+health. It prints `{"status":"ok",...}`, or `"down"` with exit code 1.
+
+`/metrics` serves Prometheus metrics: PLC connections, scans, reads, writes and
+errors, and the MQTT connection. It stays closed until you set
+`LGB_SERVER_METRICSTOKEN` (at least 16 characters); the scraper sends the same
+value:
+
+```yaml
+scrape_configs:
+  - job_name: lgb
+    scheme: https
+    authorization:
+      credentials_file: /etc/prometheus/lgb-token
+    static_configs:
+      - targets: ["lgb.example:8443"]
+```
+
 ### MQTT broker security
 
 The dev Mosquitto broker rejects anonymous clients and does not publish port

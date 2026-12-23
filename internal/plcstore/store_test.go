@@ -34,7 +34,6 @@ func samplePLC(name string) config.PLC {
 		Slot:          0,
 		SocketTimeout: "5s",
 		ScanRate:      "1s",
-		KeepAlive:     true,
 		Path:          "1,0",
 		Tags: []config.TagDef{
 			{Name: "Motor.Speed", Type: "Float", Writable: false},
@@ -143,9 +142,6 @@ func TestCreate_HappyPath(t *testing.T) {
 	}
 	if got.SocketTimeout != p.SocketTimeout {
 		t.Errorf("SocketTimeout = %q; want %q", got.SocketTimeout, p.SocketTimeout)
-	}
-	if got.KeepAlive != p.KeepAlive {
-		t.Errorf("KeepAlive = %v; want %v", got.KeepAlive, p.KeepAlive)
 	}
 	if got.Path != p.Path {
 		t.Errorf("Path = %q; want %q", got.Path, p.Path)
@@ -429,7 +425,6 @@ func samplePLCWithDCMD(name string) config.PLC {
 		Slot:          0,
 		SocketTimeout: "5s",
 		ScanRate:      "1s",
-		KeepAlive:     false,
 		Path:          "",
 		Tags: []config.TagDef{
 			{Name: "Feed.Rate", Type: "Float", Writable: true, DCMDEnabled: true},
@@ -567,7 +562,6 @@ func samplePLCWithOPCUA(name string) config.PLC {
 		Slot:          0,
 		SocketTimeout: "5s",
 		ScanRate:      "1s",
-		KeepAlive:     false,
 		Path:          "",
 		Tags: []config.TagDef{
 			{Name: "Feed.Rate", Type: "Float", Writable: true, OPCUAEnabled: true},

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/url"
 	"os"
 	"os/signal"
@@ -126,14 +125,6 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	}
 
 	logger.Info("datadir resolved", "component", "datadir", "path", resolvedPath)
-
-	// Probe plcsim reachability (MVP-FND-9.3). This is informational only —
-	// a failed probe does NOT prevent the server from starting.
-	plcsimAddr := cfg.PLCSim.Addr
-	if plcsimAddr == "" {
-		plcsimAddr = "plcsim:44818" // fallback default
-	}
-	probePlCSim(logger, plcsimAddr)
 
 	// The port availability check is only useful before the server binds it.
 	checks := slices.DeleteFunc(doctor.Default(cfg).Checks(), func(check doctor.Check) bool {
@@ -429,36 +420,6 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 		}
 	}
 
-	// Watch the config file. The PLCs live in the store after the first run and
-	// every other setting is read once at startup, so a change only re-syncs the
-	// PLCs with the store and logs that a restart is needed.
-	if d.ConfigPath != "" {
-		capturedStore := plcStore // capture for closure
-		watchCtx := ctx
-		go func() {
-			_ = config.Watch(watchCtx, d.ConfigPath, func(newCfg *config.Config) {
-				logger.Info("config file changed; restart the gateway to apply it", slog.String("component", "config-watch"))
-				storePLCs, listErr := capturedStore.List(watchCtx)
-				if listErr != nil {
-					logger.Warn("plc store list error during reload",
-						slog.String("component", "config-watch"),
-						slog.String("err", listErr.Error()))
-					return
-				}
-				merged := *newCfg
-				merged.PLCs = storePLCs // store wins; YAML plcs: ignored post-seed
-				if err := plcMgr.Reload(watchCtx, &merged); err != nil {
-					logger.Warn("plc manager reload error",
-						slog.String("component", "config-watch"),
-						slog.String("err", err.Error()))
-				}
-				if r, ok := opcuaSrv.(server.OPCUAReloader); ok {
-					r.Reload(&merged)
-				}
-			})
-		}()
-	}
-
 	if err := srv.Run(ctx); err != nil {
 		logger.Error("server error", slog.String("error", err.Error()))
 		return err
@@ -559,7 +520,6 @@ func mqttOptions(m config.MQTTSection, keepAlive time.Duration, logger *slog.Log
 		TLSCertFile:           m.TLSCertFile,
 		TLSKeyFile:            m.TLSKeyFile,
 		TLSInsecureSkipVerify: m.TLSInsecureSkipVerify,
-		QoS:                   byte(m.QoS),
 		KeepAlive:             keepAlive,
 		CleanSession:          m.CleanSession,
 	}
@@ -651,17 +611,4 @@ func enforceRetentionTick(ctx context.Context, store *historian.Store, listPLCs 
 		return fmt.Errorf("load retention overrides: %w", err)
 	}
 	return store.EnforceRetention(ctx, now, historian.NewRetentionPolicy(globalDays, plcs))
-}
-
-// probePlCSim performs a TCP dial to addr with a 5-second timeout.
-// It logs the outcome at INFO level with component="startup". The probe is
-// informational only — failures do not return an error (MVP-FND-9.3).
-func probePlCSim(logger *slog.Logger, addr string) {
-	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
-	if err != nil {
-		logger.Info("plcsim unreachable", "component", "startup", "addr", addr, "error", err.Error())
-		return
-	}
-	conn.Close()
-	logger.Info("plcsim reachable", "component", "startup", "addr", addr)
 }

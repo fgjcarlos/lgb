@@ -18,7 +18,6 @@ type Options struct {
 	TLSCertFile           string
 	TLSKeyFile            string
 	TLSInsecureSkipVerify bool
-	QoS                   byte
 	KeepAlive             time.Duration
 	CleanSession          bool
 }

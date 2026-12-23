@@ -5,7 +5,6 @@
 #   2. auth.sessionTTL: "not-a-duration"  (must be a valid Go duration string)
 
 gateway:
-  id: "lgb-invalid"
   logLevel: "verbose"
   logFormat: "text"
   dataDir: "/tmp/lgb-invalid"

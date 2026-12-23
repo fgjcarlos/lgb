@@ -114,7 +114,6 @@ const plcSchema = z.object({
   slot: z.coerce.number().int().min(0, "0–15").max(15, "0–15"),
   socket_timeout: goDuration,
   scan_rate: goDuration,
-  keep_alive: z.boolean(),
   path: z.string(),
   retention_days: retentionDays,
   tags: z.array(
@@ -152,7 +151,6 @@ const emptyPLC: PLCFormValues = {
   slot: 0,
   socket_timeout: "",
   scan_rate: "",
-  keep_alive: false,
   path: "",
   retention_days: 0,
   tags: [],
@@ -165,7 +163,6 @@ function toFormValues(plc: PLCRow): PLCFormValues {
     slot: plc.slot,
     socket_timeout: plc.socket_timeout ?? "",
     scan_rate: plc.scan_rate ?? "",
-    keep_alive: plc.keep_alive,
     path: plc.path ?? "",
     retention_days: plc.retention_days ?? 0,
     tags: plc.tags.map((t) => ({
@@ -498,11 +495,6 @@ function PLCForm({ editing, onDone }: PLCFormProps) {
           )}
         </div>
       </div>
-
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" {...register("keep_alive")} />
-        Keep connection alive between scans
-      </label>
 
       <div className="space-y-3">
         <div className="flex items-center justify-between">

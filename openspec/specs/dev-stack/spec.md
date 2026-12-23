@@ -69,29 +69,6 @@ Test layer: unit (go build in CI matrix)
 
 ---
 
-### [MVP-FND-9.3] Gateway TCP probe to plcsim on startup
-
-When the gateway starts inside the Docker Compose stack, it MUST perform a TCP probe to `plcsim:44818` and log the result at INFO level with `component="datadir"` (or `component="startup"`) and the outcome (`"plcsim reachable"` or `"plcsim unreachable"`). The probe MUST NOT fail the gateway startup — it is informational only for Phase 0. A full CIP connection is deferred to the `plc-driver` change.
-
-#### Scenario: Gateway logs plcsim reachability
-
-- GIVEN both gateway and plcsim containers are running
-- WHEN the gateway initialises
-- THEN the gateway logs contain `"plcsim reachable"` within 60 seconds of startup
-
-Test layer: smoke (log scraping in Compose integration test)
-
-#### Scenario: Probe failure does not crash gateway
-
-- GIVEN plcsim is not running
-- WHEN the gateway initialises
-- THEN the gateway logs contain `"plcsim unreachable"`
-- AND the gateway process remains running (does not exit)
-
-Test layer: smoke
-
----
-
 ### [MVP-FND-9.4] Multi-stage Dockerfile with restic binary
 
 The production `docker/Dockerfile` MUST use a multi-stage build:

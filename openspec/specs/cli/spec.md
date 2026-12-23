@@ -75,7 +75,7 @@ When no ldflags are injected (development build), the fields MUST fall back to `
 
 ### [MVP-FND-1.3] `lgb server` subcommand
 
-The `server` subcommand MUST start the HTTP server stub. It MUST read the config file specified by `--config`. It MUST bind to the address from `server.httpAddr` in config. It MUST expose `/health` (returns `{"status":"ok"}`) and reserve `/metrics` (returns 200 with empty Prometheus text exposition). It MUST log the listening address at INFO level on startup. It MUST support graceful shutdown on SIGTERM and SIGINT with a configurable drain deadline (default 10 s). Exit code MUST be 0 on clean shutdown; 1 on startup error.
+The `server` subcommand MUST start the gateway. It MUST read the config file specified by `--config`. It MUST bind to the address from `server.httpAddr` in config. It MUST expose `/health` (returns `{"status":"ok"}`) and `/metrics` (see MVP-FND-1.8). It MUST log the listening address at INFO level on startup. It MUST support graceful shutdown on SIGTERM and SIGINT with a configurable drain deadline (default 10 s). Exit code MUST be 0 on clean shutdown; 1 on startup error.
 
 The `server` subcommand MUST NOT start if `auth.jwtSecret` resolves to an empty string after config + env overlay.
 
@@ -85,7 +85,6 @@ The `server` subcommand MUST NOT start if `auth.jwtSecret` resolves to an empty 
 - WHEN the user runs `lgb server --config lgb.yaml`
 - THEN the process binds port 8080
 - AND `GET /health` returns HTTP 200 `{"status":"ok"}`
-- AND `GET /metrics` returns HTTP 200
 
 #### Scenario: Server refuses to start without jwtSecret
 
@@ -123,14 +122,21 @@ The `doctor` subcommand is specified fully in the `doctor` domain spec. The CLI 
 
 ### [MVP-FND-1.5] `lgb status` subcommand
 
-The `status` subcommand MUST print a health snapshot as JSON by default (it is always a machine-readable command). For Phase 0 the snapshot MUST contain `{"status":"ok","phase":"0","uptime_seconds":0}` or equivalent stub. Exit code MUST be 0.
+The `status` subcommand MUST request `/health` from the gateway configured by `server.httpAddr` on the local machine, over HTTPS when `server.tlsEnabled` is true, and MUST print the result as JSON with `status` (`ok` or `down`), `url` and, when down, `error`. Exit code MUST be 0 when the gateway answers and 1 otherwise.
 
-#### Scenario: Status prints stub JSON
+#### Scenario: Gateway running
 
-- GIVEN the binary is built
+- GIVEN the gateway is running
 - WHEN the user runs `lgb status`
-- THEN stdout is valid JSON containing at minimum `{"status":"ok"}`
+- THEN stdout contains `"status":"ok"`
 - AND exit code is 0
+
+#### Scenario: Gateway stopped
+
+- GIVEN no gateway is running
+- WHEN the user runs `lgb status`
+- THEN stdout contains `"status":"down"`
+- AND exit code is 1
 
 ---
 
@@ -173,16 +179,22 @@ The `internal/version` package MUST expose a `Info` struct (or equivalent export
 
 ---
 
-### [MVP-FND-1.8] HTTP server stub — `/metrics` route reservation
+### [MVP-FND-1.8] HTTP server — `/metrics`
 
-The HTTP server MUST register a `/metrics` route returning HTTP 200 with an empty Prometheus text exposition format body. The actual Prometheus registry is empty for Phase 0. The route MUST exist so future phases can register collectors without changing the routing layer.
+The HTTP server MUST serve the state of the PLCs and of the MQTT connection at `/metrics` in the Prometheus text exposition format. When users are configured the request MUST carry the bearer token in `server.metricsToken`; without a configured token the endpoint MUST answer 401. The metrics MUST NOT contain tag values, addresses or error texts.
 
-#### Scenario: Metrics endpoint returns 200
+#### Scenario: Scrape with the token
 
-- GIVEN the server is running
-- WHEN an HTTP GET is made to `/metrics`
+- GIVEN `server.metricsToken` is set
+- WHEN `/metrics` is requested with that bearer token
 - THEN the response status is 200
-- AND the Content-Type is `text/plain; version=0.0.4; charset=utf-8` (Prometheus text format)
+- AND the Content-Type is `text/plain; version=0.0.4; charset=utf-8`
+
+#### Scenario: Scrape without a configured token
+
+- GIVEN users are configured and `server.metricsToken` is empty
+- WHEN `/metrics` is requested
+- THEN the response status is 401
 
 ---
 

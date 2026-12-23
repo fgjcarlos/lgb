@@ -68,23 +68,21 @@ func TestE2E_VersionJSON(t *testing.T) {
 	}
 }
 
-// TestE2E_Status verifies `lgb status` emits JSON with status:"ok" + exit 0.
-// (MVP-FND-1.5)
+// TestE2E_Status verifies `lgb status` reports a stopped gateway as down and
+// exits 1. (MVP-FND-1.5)
 func TestE2E_Status(t *testing.T) {
-	bin := lgbBin(t)
-	cfg := sampleYAML(t)
-
-	out, err := exec.Command(bin, "--config", cfg, "status").CombinedOutput()
-	if err != nil {
-		t.Fatalf("lgb status failed: %v\noutput: %s", err, out)
+	cmd := exec.Command(lgbBin(t), "--config", sampleYAML(t), "status")
+	cmd.Env = append(os.Environ(), "LGB_SERVER_HTTPADDR=127.0.0.1:1") // nothing listens there
+	out, err := cmd.Output()
+	if err == nil {
+		t.Errorf("lgb status exited 0 with no gateway running: %s", out)
 	}
-
-	var result map[string]interface{}
+	var result map[string]any
 	if jsonErr := json.Unmarshal(out, &result); jsonErr != nil {
 		t.Fatalf("output is not valid JSON: %v — got: %q", jsonErr, string(out))
 	}
-	if result["status"] != "ok" {
-		t.Errorf("expected status=%q, got %v", "ok", result["status"])
+	if result["status"] != "down" {
+		t.Errorf("status = %v; want down", result["status"])
 	}
 }
 

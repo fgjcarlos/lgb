@@ -112,7 +112,6 @@ func TestConfigValidate_OPCUASecureModeChecksCertKeyPaths(t *testing.T) {
 	cfgPath := filepath.Join(dir, "lgb.yaml")
 	yaml := []byte(`
 gateway:
-  id: "lgb-test"
   logLevel: "info"
   logFormat: "json"
 server:
@@ -120,7 +119,6 @@ server:
 auth:
   sessionTTL: "8h"
 mqtt:
-  qos: 1
   keepAlive: "30s"
 opcua:
   enabled: true

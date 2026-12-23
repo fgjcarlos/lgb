@@ -32,9 +32,6 @@ func TestLoadSampleYAML(t *testing.T) {
 	if cfg == nil {
 		t.Fatal("Load returned nil Config")
 	}
-	if cfg.Gateway.ID != "lgb-test" {
-		t.Errorf("Gateway.ID = %q; want %q", cfg.Gateway.ID, "lgb-test")
-	}
 	if cfg.Gateway.LogLevel != "info" {
 		t.Errorf("Gateway.LogLevel = %q; want %q", cfg.Gateway.LogLevel, "info")
 	}
@@ -227,9 +224,6 @@ func TestPLCFieldsLoadFromSampleYAML(t *testing.T) {
 	if plc.ScanRate != "1s" {
 		t.Errorf("PLCs[0].ScanRate = %q; want %q", plc.ScanRate, "1s")
 	}
-	if !plc.KeepAlive {
-		t.Errorf("PLCs[0].KeepAlive = false; want true")
-	}
 	if plc.Path != "1,0" {
 		t.Errorf("PLCs[0].Path = %q; want %q", plc.Path, "1,0")
 	}
@@ -241,7 +235,6 @@ func TestPLCDefaultsAppliedWhenOptionalFieldsAbsent(t *testing.T) {
 	dir := t.TempDir()
 	minYAML := filepath.Join(dir, "minimal-plc.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -271,9 +264,6 @@ plcs:
 	if plc.ScanRate != "1s" {
 		t.Errorf("default ScanRate = %q; want %q", plc.ScanRate, "1s")
 	}
-	if !plc.KeepAlive {
-		t.Errorf("default KeepAlive = false; want true")
-	}
 	if plc.Path != "" {
 		t.Errorf("default Path = %q; want empty string", plc.Path)
 	}
@@ -285,7 +275,6 @@ func TestPLCExplicitFieldsOverrideDefaults(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "explicit-plc.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -296,7 +285,6 @@ plcs:
     slot: 2
     socketTimeout: "10s"
     scanRate: "500ms"
-    keepAlive: false
     path: "1,0"
 `
 	if err := os.WriteFile(y, []byte(content), 0600); err != nil {
@@ -320,9 +308,6 @@ plcs:
 	if plc.ScanRate != "500ms" {
 		t.Errorf("ScanRate = %q; want %q", plc.ScanRate, "500ms")
 	}
-	if plc.KeepAlive {
-		t.Errorf("KeepAlive = true; want false")
-	}
 	if plc.Path != "1,0" {
 		t.Errorf("Path = %q; want %q", plc.Path, "1,0")
 	}
@@ -333,7 +318,6 @@ func TestPLCValidateAddressEmpty(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "empty-addr.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -368,7 +352,6 @@ func TestPLCValidateSocketTimeoutInvalid(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "bad-timeout.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -404,7 +387,6 @@ func TestPLCValidateSocketTimeoutNegative(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "neg-timeout.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -437,7 +419,6 @@ func TestPLCValidateScanRateZero(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "zero-scan.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -470,7 +451,6 @@ func TestPLCValidateSlotOutOfRange(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "bad-slot.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -505,7 +485,6 @@ func TestPLCValidateMultiplePLCsAggregatesErrors(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "multi-plc-errors.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -585,29 +564,11 @@ func TestMQTTSparkplugFieldsLoadFromSampleYAML(t *testing.T) {
 	if cfg.MQTT.EdgeNodeID != "lgb-1" {
 		t.Errorf("MQTT.EdgeNodeID = %q; want %q", cfg.MQTT.EdgeNodeID, "lgb-1")
 	}
-	if cfg.MQTT.QoS != 1 {
-		t.Errorf("MQTT.QoS = %d; want 1", cfg.MQTT.QoS)
-	}
 	if cfg.MQTT.KeepAlive != "30s" {
 		t.Errorf("MQTT.KeepAlive = %q; want %q", cfg.MQTT.KeepAlive, "30s")
 	}
 	if cfg.MQTT.CleanSession != true {
 		t.Errorf("MQTT.CleanSession = %v; want true", cfg.MQTT.CleanSession)
-	}
-}
-
-func TestMQTTValidateQoSOutOfRange(t *testing.T) {
-	cfg := validConfig(t)
-	cfg.MQTT.QoS = 3
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("expected error for QoS=3, got nil")
-	}
-	if !errors.Is(err, errs.ErrConfigInvalid) {
-		t.Errorf("expected ErrConfigInvalid, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "mqtt.qos") {
-		t.Errorf("expected error to mention mqtt.qos, got %q", err.Error())
 	}
 }
 
@@ -754,7 +715,6 @@ func TestTagDefDCMDEnabled_TrueFromYAML(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "dcmd-enabled-tag.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -788,7 +748,6 @@ func TestTagDefDCMDEnabled_DefaultsFalse(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "no-dcmd-tag.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -821,7 +780,6 @@ func TestTagDefWritable_TrueFromYAML(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "writable-tag.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -855,7 +813,6 @@ func TestTagDefWritable_DefaultsFalse(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "no-writable.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -1163,7 +1120,6 @@ func TestTagDefOPCUAEnabled_TrueFromYAML(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "opcua-enabled-tag.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -1199,7 +1155,6 @@ func TestTagDefOPCUAEnabled_DefaultsFalse(t *testing.T) {
 	dir := t.TempDir()
 	y := filepath.Join(dir, "no-opcua-tag.yaml")
 	content := `gateway:
-  id: "test"
   logLevel: "info"
   logFormat: "text"
 server:
@@ -1248,13 +1203,10 @@ func TestTagDefOPCUAEnabled_ValidatePLCUnaffected(t *testing.T) {
 func validConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{
-		Gateway: config.GatewaySection{
-			ID: "lgb-test", LogLevel: "info", LogFormat: "text",
-		},
-		Server: config.ServerSection{HTTPAddr: ":8080"},
-		Auth:   config.AuthSection{SessionTTL: "8h"},
+		Gateway: config.GatewaySection{LogLevel: "info", LogFormat: "text"},
+		Server:  config.ServerSection{HTTPAddr: ":8080"},
+		Auth:    config.AuthSection{SessionTTL: "8h"},
 		MQTT: config.MQTTSection{
-			QoS:       1,
 			KeepAlive: "30s",
 		},
 		Historian: config.HistorianSection{RetentionDays: 90},

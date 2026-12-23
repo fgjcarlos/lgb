@@ -48,25 +48,7 @@ func New(opts Options) (*slog.Logger, error) {
 	return slog.New(h), nil
 }
 
-// NewWithRedaction creates a *slog.Logger whose handler replaces values for
-// keys in secretKeys with the literal "[redacted]" before logging.
-//
-// secretKeys should be derived from the `secret:"true"` struct tags on
-// internal/config.Config (caller resolves them to avoid import cycles).
-// Requirements: MVP-FND-4.5. Design: §7.
-func NewWithRedaction(opts Options, secretKeys []string) (*slog.Logger, error) {
-	inner, err := buildHandler(opts)
-	if err != nil {
-		return nil, err
-	}
-	keySet := make(map[string]struct{}, len(secretKeys))
-	for _, k := range secretKeys {
-		keySet[k] = struct{}{}
-	}
-	return slog.New(&redactingHandler{inner: inner, secrets: keySet}), nil
-}
-
-// buildHandler constructs a slog.Handler from opts without the redaction wrapper.
+// buildHandler constructs a slog.Handler from opts.
 func buildHandler(opts Options) (slog.Handler, error) {
 	lvl, err := parseLevel(opts.Level)
 	if err != nil {

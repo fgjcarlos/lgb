@@ -8,7 +8,6 @@
 # so `lgb server --config lgb.yaml` failed with `config: file not found`.
 
 gateway:
-  id: "lgb-dev"
   logLevel: "info"
   logFormat: "text"
   dataDir: "/var/lib/lgb"
@@ -39,12 +38,8 @@ mqtt:
   clientID: "lgb-dev"
   groupID: "plant-dev"
   edgeNodeID: "lgb-dev"
-  qos: 1
   keepAlive: "30s"
   cleanSession: true
-
-plcsim:
-  addr: "plcsim:44818"
 
 historian:
   retentionDays: 7

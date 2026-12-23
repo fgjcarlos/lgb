@@ -10,7 +10,7 @@ status: draft
 
 ## Purpose
 
-Configuration loading, schema validation, environment-variable secret overlay, hot-reload, and key-case preservation for the LGB gateway. Also defines the secret management convention for all present and future sensitive fields.
+Configuration loading, schema validation, environment-variable secret overlay, and key-case preservation for the LGB gateway. Also defines the secret management convention for all present and future sensitive fields.
 
 ## Requirements
 
@@ -38,13 +38,13 @@ The following fields MUST be present after load+validation or MUST resolve to th
 
 | Field | Required | Default | Notes |
 |-------|----------|---------|-------|
-| `gateway.id` | SHOULD | `"lgb-1"` | Unique gateway instance name |
 | `gateway.logLevel` | NO | `"info"` | One of `debug\|info\|warn\|error` |
 | `gateway.logFormat` | NO | `"text"` | One of `text\|json` |
 | `gateway.dataDir` | NO | platform default | See `data-dir` spec |
 | `server.httpAddr` | NO | `":8080"` | TCP listen address |
 | `server.tlsEnabled` | NO | `false` | TLS on the HTTP server |
 | `server.trustedProxies` | NO | `[]` | CIDRs of reverse proxies whose `X-Forwarded-For` / `Forwarded` headers are trusted for the client IP (login rate limit, audit). Each entry MUST be a valid CIDR. Env: `LGB_SERVER_TRUSTEDPROXIES` (comma-separated) |
+| `server.metricsToken` | NO | — | Bearer token for `/metrics`, at least 16 characters; empty keeps it closed. Env: `LGB_SERVER_METRICSTOKEN` |
 | `auth.jwtSecret` | conditional | — | MUST be non-empty if `lgb server` is started; see §MVP-FND-3.x |
 | `auth.sessionTTL` | NO | `"8h"` | Valid Go duration string |
 | `historian.retentionDays` | NO | `90` | Integer 0–36500; `0` disables the historian. Global default for tags without a PLC or tag override |
@@ -53,7 +53,7 @@ The following fields MUST be present after load+validation or MUST resolve to th
 
 #### Scenario: Default values are applied when fields are absent
 
-- GIVEN a minimal YAML with only `gateway.id: "test"`
+- GIVEN a minimal YAML with only `gateway.logFormat: "text"`
 - WHEN the loader runs
 - THEN `server.httpAddr` resolves to `":8080"`
 - AND `gateway.logLevel` resolves to `"info"`
@@ -103,34 +103,6 @@ The loader MUST merge environment variables using the prefix `LGB_` and the nami
 - AND no `LGB_SERVER_HTTPADDR` env var
 - WHEN the loader runs
 - THEN `server.httpAddr` resolves to `":9090"`
-
----
-
-### [MVP-FND-2.5] Hot-reload via `file.Provider.Watch()`
-
-The config package MUST expose a `Watch(ctx context.Context, onChange func(cfg *Config)) error` function (or equivalent). It MUST use koanf's `file.Provider.Watch()` to detect file changes. It MUST debounce multiple rapid writes and emit a single reload event per logical change (debounce window SHOULD be ≥ 200 ms). The watcher goroutine MUST stop when `ctx` is cancelled.
-
-Platform note: on Linux `inotify` is used; on macOS `kqueue`/`FSEvents`; on Windows `ReadDirectoryChangesW`. All three are supported by koanf's file watcher without code changes.
-
-#### Scenario: File change triggers reload callback
-
-- GIVEN the watcher is running against a valid config file
-- WHEN the file is modified on disk
-- THEN `onChange` is called exactly once with the updated config (within 1 s)
-
-#### Scenario: Rapid successive writes trigger one callback
-
-- GIVEN the watcher is running
-- WHEN the config file is written 5 times within 100 ms
-- THEN `onChange` is called exactly once
-- AND it is called with the final file state
-
-#### Scenario: Context cancel stops watcher
-
-- GIVEN the watcher is running with a cancellable context
-- WHEN the context is cancelled
-- THEN `Watch()` returns `ctx.Err()`
-- AND no further callbacks are invoked
 
 ---
 
@@ -200,7 +172,6 @@ The `PLC` struct in `internal/config/config.go` MUST include the following field
 | `Slot` | `slot` | `int` | `0` | CIP backplane slot number (ControlLogix: 0–15) |
 | `SocketTimeout` | `socketTimeout` | `string` | `"5s"` | Per-operation deadline; valid Go duration string |
 | `ScanRate` | `scanRate` | `string` | `"1s"` | Tag scan interval; valid Go duration string |
-| `KeepAlive` | `keepAlive` | `bool` | `true` | Enable TCP keep-alive on the CIP connection |
 | `Path` | `path` | `string` | `""` | Optional CIP path override (e.g. `"1,0"`); empty means use gologix default |
 
 All new fields MUST use camelCase YAML keys consistent with the project's case-preservation convention (MVP-FND-2.1).

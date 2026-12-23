@@ -30,7 +30,7 @@ components:
         tag:
           type: string
         value:
-          description: Current PLC tag value; scalar type depends on the tag definition.
+          description: Current PLC tag value; scalar type depends on the tag definition. Null without a good reading or for a NaN or infinite REAL.
         quality:
           type: string
           example: good

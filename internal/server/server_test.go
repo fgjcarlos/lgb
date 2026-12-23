@@ -712,11 +712,13 @@ func TestPlaintextStartupWarnLogged(t *testing.T) {
 		errCh <- srv.Run(ctx)
 	}()
 
-	// Wait for the server to bind — the WARN is emitted before bind completes.
 	addr := srv.Addr()
 	if addr == "" {
 		t.Fatal("server did not bind within timeout")
 	}
+	// The WARN comes after the bind, so read the log once the server is done.
+	cancel()
+	<-errCh
 
 	safeBuf.mu.Lock()
 	logged := safeBuf.sb.String()
@@ -725,9 +727,6 @@ func TestPlaintextStartupWarnLogged(t *testing.T) {
 	if !strings.Contains(logged, "WARN") || !strings.Contains(logged, "TLS") {
 		t.Errorf("expected a WARN log record mentioning 'TLS' on plaintext startup, got:\n%s", logged)
 	}
-
-	cancel()
-	<-errCh
 }
 
 // writerFunc adapts a func([]byte)(int,error) to io.Writer for use with slog handlers in tests.

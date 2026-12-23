@@ -24,6 +24,15 @@
     --input: 214.3 31.8% 91.4%;
     --ring: 221.2 83.2% 53.3%;
     --radius: 0.5rem;
+    /* Chart series, in this order: neighbours stay distinct for colour-blind readers. */
+    --chart-1: #257de0;
+    --chart-2: #f47230;
+    --chart-3: #00b894;
+    --chart-4: #f2a600;
+    --chart-5: #ee7fac;
+    --chart-6: #008a17;
+    --chart-7: #6a4ce2;
+    --chart-8: #ec4647;
   }
 
   .dark {
@@ -46,6 +55,14 @@
     --border: 217.2 32.6% 17.5%;
     --input: 217.2 32.6% 17.5%;
     --ring: 224.3 76.3% 48%;
+    --chart-1: #338ced;
+    --chart-2: #e76624;
+    --chart-3: #00a888;
+    --chart-4: #d28e05;
+    --chart-5: #e24d8b;
+    --chart-6: #0aac23;
+    --chart-7: #9887ef;
+    --chart-8: #eb6263;
   }
 
   * {

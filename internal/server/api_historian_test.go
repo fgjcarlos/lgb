@@ -83,6 +83,36 @@ func TestHandleHistorianQuery_ValidParams200(t *testing.T) {
 	}
 }
 
+// Only tag is required: without plc, from and to every stored sample matches.
+func TestHandleHistorianQuery_OnlyTag200(t *testing.T) {
+	baseURL, store, stop := newHistorianTestServer(t)
+	defer stop()
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := store.InsertBatch(context.Background(), []historian.Sample{
+		{PLCName: "PLC1", Tag: "Speed", Timestamp: t0, Value: 10.0},
+		{PLCName: "PLC2", Tag: "Speed", Timestamp: t0.Add(time.Second), Value: 20.0},
+	}); err != nil {
+		t.Fatalf("insert batch: %v", err)
+	}
+	resp, err := http.Get(baseURL + "/api/historian/query?tag=Speed")
+	if err != nil {
+		t.Fatalf("GET historian/query: %v", err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Data []struct {
+			PLCName string `json:"plc_name"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Data) != 2 || body.Data[0].PLCName != "PLC1" || body.Data[1].PLCName != "PLC2" {
+		t.Errorf("status %d, data = %+v; want one sample of each PLC", resp.StatusCode, body.Data)
+	}
+}
+
 func TestHandleHistorianQuery_EmptyWindow200(t *testing.T) {
 	baseURL, _, stop := newHistorianTestServer(t)
 	defer stop()

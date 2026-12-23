@@ -32,9 +32,8 @@ var ErrPLCNotFound = errors.New("plc not found in manager")
 
 // Driver is the boundary interface for PLC tag I/O.
 //
-// Implementations MUST be safe for sequential use from a single goroutine.
-// Concurrent use is NOT required — gologix serializes all I/O through its
-// internal mutex, so callers should not call methods concurrently.
+// Implementations MUST be safe for concurrent use: the Manager's scan loop
+// reads while the write surfaces (HTTP, DCMD, OPC UA) call WriteTag.
 //
 // The Manager is responsible for calling Connect before any tag operations.
 // ReadTag/WriteTag/ReadMulti will return ErrPLCConnect if called while
@@ -65,7 +64,9 @@ type Driver interface {
 	// the arguments are invalid (length mismatch), in which case no I/O occurs.
 	ReadMulti(tags []string, dests []any) ([]error, error)
 
-	// Connected returns true if the CIP session is currently established.
+	// Connected returns true if the CIP session is currently established. It
+	// MUST turn false when an operation loses the session: the Manager only
+	// reconnects when it does.
 	Connected() bool
 }
 

@@ -42,9 +42,11 @@ type TagCallback func(update TagUpdate)
 // touching the production gologix wiring.
 type DriverFactory func(cfg config.PLC) Driver
 
-// defaultDriverFactory wraps NewDriver as a DriverFactory using default options.
+// defaultDriverFactory wraps NewDriver as a DriverFactory. Connect makes a
+// single attempt: the Manager owns the retry loop, so every failed attempt
+// reaches the PLC status instead of being retried silently in the driver.
 func defaultDriverFactory(cfg config.PLC) Driver {
-	return NewDriver(cfg)
+	return NewDriver(cfg, WithMaxAttempts(1))
 }
 
 // plcWorker groups all state owned by a single per-PLC goroutine.
@@ -71,6 +73,10 @@ type Manager struct {
 	current map[string]map[string]TagValue
 	wg      sync.WaitGroup
 	stopped bool // set to true after Stop; guards Reload-after-Stop
+	// runCtx is the context passed to Start; nil until then. Workers added by
+	// Reload derive from it, never from the (possibly request-scoped) ctx of
+	// the Reload caller.
+	runCtx context.Context
 
 	// reloadMu serializes concurrent Reload calls.
 	// Lock order: reloadMu (outer, Reload-only) → mu (inner).
@@ -122,27 +128,29 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.runCtx = ctx
 	for name, w := range m.workers {
-		plcCtx, cancel := context.WithCancel(ctx)
-		w.cancel = cancel
-		w.done = make(chan struct{})
-
-		// Capture loop variables before goroutine launch.
-		workerName := name
-		d := w.driver
-		plcCfg := w.cfg
-		doneCh := w.done
-		status := w.status
-
-		m.wg.Add(1)
-		go func() {
-			defer m.wg.Done()
-			defer close(doneCh)
-			m.runWorker(plcCtx, workerName, d, plcCfg, status)
-		}()
+		m.launch(name, w)
 	}
 
 	return nil
+}
+
+// launch starts the scan goroutine of w. The caller holds m.mu and has set
+// m.runCtx.
+func (m *Manager) launch(name string, w *plcWorker) {
+	plcCtx, cancel := context.WithCancel(m.runCtx)
+	done := make(chan struct{})
+	w.cancel = cancel
+	w.done = done
+	d, plcCfg, status := w.driver, w.cfg, w.status
+
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		defer close(done)
+		m.runWorker(plcCtx, name, d, plcCfg, status)
+	}()
 }
 
 // Stop cancels all per-PLC goroutines, calls Close on each driver, and waits
@@ -228,9 +236,11 @@ func (m *Manager) CurrentSnapshot() map[string]map[string]TagValue {
 // safe no-op. Only drained workers are waited on; m.wg (owned by Stop) is
 // never waited inside Reload.
 //
-// The parent ctx must be the same context passed to Start.
+// Workers live as long as the context passed to Start, not the one passed
+// here: callers may pass a request context. Before Start, Reload only updates
+// the worker set and Start launches it.
 // Design §6.3 (hot-reload sequence), PLC-DRV-2.3, R67-1–R67-4.
-func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
+func (m *Manager) Reload(_ context.Context, cfg *config.Config) error {
 	// Serialize concurrent Reload calls. Lock order: reloadMu → m.mu.
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
@@ -273,11 +283,11 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 	drainedDone := make([]chan struct{}, 0, len(toDrain))
 	for _, name := range toDrain {
 		w := m.workers[name]
-		if w.cancel != nil {
+		if w.cancel != nil { // nil before Start: no goroutine to wait for
 			w.cancel()
+			drainedDone = append(drainedDone, w.done)
 		}
 		drainedDrivers = append(drainedDrivers, w.driver)
-		drainedDone = append(drainedDone, w.done)
 		delete(m.workers, name)
 		delete(m.current, name)
 	}
@@ -300,26 +310,19 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 
 	// Add new PLCs and re-add changed PLCs (their names were deleted above).
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped { // Stop ran while the old workers were draining
+		return nil
+	}
 	for _, plcCfg := range cfg.PLCs {
 		if _, exists := m.workers[plcCfg.Name]; !exists {
-			d := m.factory(plcCfg)
-			plcCtx, cancel := context.WithCancel(ctx)
-			doneCh := make(chan struct{})
-			status := newWorkerStatus(plcCfg)
-			w := &plcWorker{driver: d, cfg: plcCfg, cancel: cancel, done: doneCh, status: status}
+			w := &plcWorker{driver: m.factory(plcCfg), cfg: plcCfg, status: newWorkerStatus(plcCfg)}
 			m.workers[plcCfg.Name] = w
-
-			workerName := plcCfg.Name
-			capturedCfg := plcCfg
-			m.wg.Add(1)
-			go func() {
-				defer m.wg.Done()
-				defer close(doneCh)
-				m.runWorker(plcCtx, workerName, d, capturedCfg, status)
-			}()
+			if m.runCtx != nil {
+				m.launch(plcCfg.Name, w)
+			}
 		}
 	}
-	m.mu.Unlock()
 
 	return nil
 }

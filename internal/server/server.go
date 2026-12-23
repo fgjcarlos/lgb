@@ -1,6 +1,7 @@
-// Package server provides the HTTP server stub for the LGB gateway.
+// Package server provides the HTTP server of the LGB gateway: REST API,
+// realtime WebSocket and web UI.
 //
-// The server mounts /health, /metrics (stub), and /readyz. Graceful shutdown
+// It also mounts /health, /readyz and an empty /metrics. Graceful shutdown
 // is handled via httpx.Shutdown with a configurable deadline.
 // Signal handling lives in cmd/lgb/cmd/server.go — this package is test-friendly.
 //
@@ -98,7 +99,7 @@ type SparkplugReloader interface {
 	Reload(cfg *config.Config)
 }
 
-// Server is the LGB HTTP server stub.
+// Server is the LGB HTTP server.
 type Server struct {
 	cfg        *config.Config
 	log        *slog.Logger

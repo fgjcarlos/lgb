@@ -30,11 +30,9 @@ LGB does not implement control logic. The PLC stays in charge of control — LGB
 
 ## Project status
 
-**Status: early concept / pre-MVP.**
+**Status: early releases.** The scope below is implemented and published in [GitHub Releases](https://github.com/fgjcarlos/lgb/releases), but it has had little use with real PLCs. Read [SECURITY.md](./SECURITY.md) before using it in production.
 
-The repository is being prepared for the first technical milestone. The first target is a usable MVP that bridges up to 10 ControlLogix / CompactLogix PLCs to OPC UA and Sparkplug B with full bidirectional support.
-
-See [ROADMAP.md](./ROADMAP.md) for planned phases. Architecture decisions will be tracked under [docs/adr](./docs/adr/) once the first design phase is complete.
+See [ROADMAP.md](./ROADMAP.md) for the phases and [docs/adr](./docs/adr/) for the architecture decisions.
 
 ---
 
@@ -46,7 +44,7 @@ See [ROADMAP.md](./ROADMAP.md) for planned phases. Architecture decisions will b
 - **Edge-first.** Pure-Go binary, no CGo, runs on Raspberry Pi as well as on a server.
 - **Multi-platform from day one.** Docker first, native binaries for Linux / Windows / macOS / ARM with the same code.
 - **Security as a product requirement.** Bcrypt password hashing, JWT sessions, per-tag write ACLs, audit trail, TLS.
-- **Industrial-friendly operations.** Clear diagnostics, hot-reload of PLC connections without restart, store-and-forward MQTT, integrity-checked backups.
+- **Industrial-friendly operations.** Clear diagnostics, hot-reload of PLC connections without restart, integrity-checked backups.
 
 ---
 
@@ -60,9 +58,9 @@ See [ROADMAP.md](./ROADMAP.md) for planned phases. Architecture decisions will b
 
 ---
 
-## Planned MVP scope
+## Scope
 
-The first usable version should stay intentionally focused:
+LGB stays intentionally focused:
 
 - Up to ~10 ControlLogix / CompactLogix PLCs in a single gateway instance
 - EtherNet/IP (CIP) driver via `gologix`, with Multi-Service Packet batching
@@ -73,11 +71,11 @@ The first usable version should stay intentionally focused:
 - Audit trail for writes and administrative actions
 - Local historian on SQLite (`modernc.org/sqlite`, pure Go)
 - Backup module with `restic`: multi-repo, retention policies, schedules, restore from UI
-- First-run admin wizard (Portainer-style) + JWT auth + role-based access (admin / operator / viewer)
+- First admin user from environment variables, JWT auth and role-based access (admin / operator / viewer)
 - REST API and WebSocket channel for the web UI
 - Docker Compose deployment + native binary builds
 
-Non-goals for the MVP:
+Non-goals for now:
 
 - Control logic execution (stays in the PLC)
 - Legacy PLC families (MicroLogix, SLC500, PLC-5) — modern only for now
@@ -88,7 +86,7 @@ Non-goals for the MVP:
 
 ---
 
-## Proposed architecture
+## Architecture
 
 ```text
             ┌──────────────────────────────────────────┐
@@ -165,8 +163,8 @@ make docker-up
 # 4. Verify the gateway is healthy.
 curl http://localhost:8080/health
 
-# 5. Stop the stack and remove volumes (resets users.db so the admin
-#    wizard runs again).
+# 5. Stop the stack and remove volumes (resets users.db, so the first admin
+#    user is created again).
 make docker-down
 ```
 
@@ -206,6 +204,13 @@ Generate a suitable value with:
 ```sh
 openssl rand -hex 32
 ```
+
+### Checking the configuration
+
+`lgb config validate --config lgb.yaml` reports invalid values, and warns about
+settings LGB does not know, such as a misspelled name. The gateway logs the
+same warning when it starts. Changes to the file need a restart; PLCs are
+managed from the web UI and the API after the first start.
 
 ### MQTT broker security
 

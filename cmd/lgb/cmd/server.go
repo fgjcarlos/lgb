@@ -55,7 +55,7 @@ var _ interface {
 func NewServerCmd(d *Deps) *cobra.Command {
 	return &cobra.Command{
 		Use:   "server",
-		Short: "Start the HTTP server stub",
+		Short: "Start the gateway",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Wire OS signal context here — not inside internal/server (design §4.5).
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -115,6 +115,13 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 		})
 		if err != nil {
 			return fmt.Errorf("server: build logger: %w", err)
+		}
+	}
+
+	if d.ConfigPath != "" {
+		if unknown, err := config.UnknownKeys(d.ConfigPath); err == nil && len(unknown) > 0 {
+			logger.Warn("config file has unknown settings, check their spelling and letter case",
+				slog.String("component", "config"), slog.Any("settings", unknown))
 		}
 	}
 
@@ -422,17 +429,15 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 		}
 	}
 
-	// Start config file watcher for PLC hot-reload.
-	// The closure captures plcStore so that on any YAML change the PLCs are
-	// always sourced from the store (store wins; YAML plcs: block is ignored
-	// post-seed). Non-PLC fields (log level, historian config, etc.) come from
-	// the freshly parsed newCfg.
+	// Watch the config file. The PLCs live in the store after the first run and
+	// every other setting is read once at startup, so a change only re-syncs the
+	// PLCs with the store and logs that a restart is needed.
 	if d.ConfigPath != "" {
 		capturedStore := plcStore // capture for closure
 		watchCtx := ctx
 		go func() {
 			_ = config.Watch(watchCtx, d.ConfigPath, func(newCfg *config.Config) {
-				logger.Info("config changed, reloading PLC manager", slog.String("component", "config-watch"))
+				logger.Info("config file changed; restart the gateway to apply it", slog.String("component", "config-watch"))
 				storePLCs, listErr := capturedStore.List(watchCtx)
 				if listErr != nil {
 					logger.Warn("plc store list error during reload",

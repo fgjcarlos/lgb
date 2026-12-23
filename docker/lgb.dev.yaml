@@ -26,12 +26,9 @@ auth:
   # start without it.
   jwtSecret: ""
   sessionTTL: "8h"
-  # First-run admin bootstrap. Compose injects these from env with dev-only
-  # defaults overridable in docker/.env.dev. NEVER set them in production.
-  adminUser: "admin"
-  # adminPassword is intentionally empty here — EnsureAdminExists reads
-  # LGB_AUTH_ADMIN_PASSWORD from env. With no env var and an empty users.db
-  # the gateway refuses to start (admin bootstrap is fatal).
+  # The first admin user comes from LGB_AUTH_ADMIN_USER and
+  # LGB_AUTH_ADMIN_PASSWORD (docker-compose.dev.yml). With an empty users.db
+  # and no password the gateway refuses to start.
 
 mqtt:
   # Plaintext is acceptable here only because the broker is reachable solely
@@ -50,12 +47,6 @@ plcsim:
   addr: "plcsim:44818"
 
 historian:
-  enabled: true
-  dbPath: "/var/lib/lgb/historian.db"
   retentionDays: 7
 
-backup:
-  enabled: true
-  interval: "1h"
-  keepLast: 5
-  repoPath: "/var/lib/lgb/backups"
+# Backups need at least one restic repository; see docs/backup-restore.md.

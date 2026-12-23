@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/fgjcarlos/lgb/internal/sqlutil"
 )
 
 // Sentinel errors returned by Store operations.
@@ -129,7 +131,7 @@ func (s *Store) Seed(ctx context.Context, rules []ACLRule) error {
 	for _, r := range rules {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO tag_acl(role, plc, tag, allow_write) VALUES (?, ?, ?, ?)`,
-			r.Role, r.PLC, r.Tag, boolToInt(r.AllowWrite)); err != nil {
+			r.Role, r.PLC, r.Tag, sqlutil.BoolToInt(r.AllowWrite)); err != nil {
 			return err
 		}
 	}
@@ -147,9 +149,9 @@ func (s *Store) CreateRule(ctx context.Context, r ACLRule) error {
 	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO tag_acl(role, plc, tag, allow_write) VALUES (?, ?, ?, ?)`,
-		r.Role, r.PLC, r.Tag, boolToInt(r.AllowWrite))
+		r.Role, r.PLC, r.Tag, sqlutil.BoolToInt(r.AllowWrite))
 	if err != nil {
-		if isUniqueViolation(err) {
+		if sqlutil.IsUniqueViolation(err) {
 			return ErrRuleAlreadyExists
 		}
 		return err
@@ -209,9 +211,9 @@ func (s *Store) UpdateRule(ctx context.Context, id int64, r ACLRule) error {
 	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE tag_acl SET role = ?, plc = ?, tag = ?, allow_write = ? WHERE id = ?`,
-		r.Role, r.PLC, r.Tag, boolToInt(r.AllowWrite), id)
+		r.Role, r.PLC, r.Tag, sqlutil.BoolToInt(r.AllowWrite), id)
 	if err != nil {
-		if isUniqueViolation(err) {
+		if sqlutil.IsUniqueViolation(err) {
 			return ErrRuleAlreadyExists
 		}
 		return err
@@ -302,29 +304,4 @@ func scanRules(rows *sql.Rows) ([]ACLRule, error) {
 		rules = append(rules, r)
 	}
 	return rules, rows.Err()
-}
-
-// boolToInt converts a Go bool to SQLite integer (0/1).
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
-// isUniqueViolation reports whether err is a UNIQUE constraint failure.
-func isUniqueViolation(err error) bool {
-	return err != nil && containsStr(err.Error(), "UNIQUE constraint failed")
-}
-
-func containsStr(s, substr string) bool {
-	if len(substr) > len(s) {
-		return false
-	}
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

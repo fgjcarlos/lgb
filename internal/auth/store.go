@@ -13,6 +13,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/fgjcarlos/lgb/internal/sqlutil"
 )
 
 var (
@@ -84,7 +86,7 @@ func (s *UserStore) Create(ctx context.Context, username, password string, role 
 		`INSERT INTO users(username, password_hash, role, created_at) VALUES (?, ?, ?, ?)`,
 		username, string(hash), string(role), now.Unix())
 	if err != nil {
-		if isUniqueViolation(err) {
+		if sqlutil.IsUniqueViolation(err) {
 			return nil, ErrUserAlreadyExists
 		}
 		return nil, err
@@ -243,21 +245,4 @@ func (s *UserStore) migrate(ctx context.Context) error {
 		created_at INTEGER NOT NULL
 	)`)
 	return err
-}
-
-func isUniqueViolation(err error) bool {
-	return err != nil && containsStr(err.Error(), "UNIQUE constraint failed")
-}
-
-func containsStr(s, substr string) bool {
-	return len(s) >= len(substr) && searchStr(s, substr)
-}
-
-func searchStr(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

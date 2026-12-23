@@ -19,9 +19,9 @@
 #
 FROM golang:1.25-alpine
 
-# Install air for live-reload. Pinned via go install to a stable release that
-# supports the long-form --build.* flags (air >= 1.52). Update as needed.
-RUN go install github.com/air-verse/air@latest
+# Install air for live-reload. Pinned to the last release that builds with the
+# Go version above: v1.67.2 and later need Go 1.26. Update both together.
+RUN go install github.com/air-verse/air@v1.67.1
 
 WORKDIR /workspace
 

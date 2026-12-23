@@ -38,6 +38,7 @@ import {
   type HistorianSample,
 } from "@/hooks/useApi";
 import { ApiError } from "@/lib/api";
+import { toNumeric } from "@/lib/toNumeric";
 
 const querySchema = z.object({
   plc: z.string().optional(),
@@ -48,16 +49,6 @@ const querySchema = z.object({
 });
 
 type QueryFormValues = z.infer<typeof querySchema>;
-
-function toNumeric(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "boolean") return value ? 1 : 0;
-  if (typeof value === "string") {
-    const n = Number(value);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
 
 // datetime-local inputs carry no zone: they are read as browser-local time.
 const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;

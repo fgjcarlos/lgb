@@ -27,6 +27,7 @@ import { ConnectionBadge } from "@/components/ConnectionBadge";
 import { useTagStream } from "@/hooks/useTagStream";
 import { useCurrentTags } from "@/hooks/useApi";
 import { useAuth } from "@/contexts/auth";
+import { toNumeric } from "@/lib/toNumeric";
 
 interface ChartSeries {
   key: string;
@@ -34,16 +35,6 @@ interface ChartSeries {
   tag: string;
   points: { t: number; value: number }[];
   latest: { value: unknown; timestamp: string } | null;
-}
-
-function toNumeric(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "boolean") return value ? 1 : 0;
-  if (typeof value === "string") {
-    const n = Number(value);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
 }
 
 export function Dashboard() {

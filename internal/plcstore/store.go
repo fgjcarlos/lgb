@@ -11,9 +11,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/fgjcarlos/lgb/internal/config"
+	"github.com/fgjcarlos/lgb/internal/sqlutil"
 
 	_ "modernc.org/sqlite"
 )
@@ -106,7 +108,7 @@ CREATE TABLE IF NOT EXISTS plc_tags (
 	// the "duplicate column name" error as a no-op success (idempotent).
 	_, alterErr := s.db.ExecContext(ctx,
 		`ALTER TABLE plc_tags ADD COLUMN dcmd_enabled INTEGER NOT NULL DEFAULT 0`)
-	if alterErr != nil && !containsStr(alterErr.Error(), "duplicate column name") {
+	if alterErr != nil && !strings.Contains(alterErr.Error(), "duplicate column name") {
 		return alterErr
 	}
 
@@ -116,7 +118,7 @@ CREATE TABLE IF NOT EXISTS plc_tags (
 	// OPC UA until an operator opts in.
 	_, alterErr = s.db.ExecContext(ctx,
 		`ALTER TABLE plc_tags ADD COLUMN opcua_write_enabled INTEGER NOT NULL DEFAULT 0`)
-	if alterErr != nil && !containsStr(alterErr.Error(), "duplicate column name") {
+	if alterErr != nil && !strings.Contains(alterErr.Error(), "duplicate column name") {
 		return alterErr
 	}
 
@@ -130,7 +132,7 @@ CREATE TABLE IF NOT EXISTS plc_tags (
 		`ALTER TABLE plcs ADD COLUMN retention_days INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE plc_tags ADD COLUMN retention_days INTEGER NOT NULL DEFAULT 0`,
 	} {
-		if _, alterErr = s.db.ExecContext(ctx, stmt); alterErr != nil && !containsStr(alterErr.Error(), "duplicate column name") {
+		if _, alterErr = s.db.ExecContext(ctx, stmt); alterErr != nil && !strings.Contains(alterErr.Error(), "duplicate column name") {
 			return alterErr
 		}
 	}
@@ -219,9 +221,9 @@ func (s *Store) Create(ctx context.Context, p config.PLC) error {
 		`INSERT INTO plcs(name, address, slot, socket_timeout, scan_rate, keep_alive, path, retention_days, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.Name, p.Address, p.Slot, p.SocketTimeout, p.ScanRate,
-		boolToInt(p.KeepAlive), p.Path, p.RetentionDays, now, now)
+		sqlutil.BoolToInt(p.KeepAlive), p.Path, p.RetentionDays, now, now)
 	if err != nil {
-		if isUniqueViolation(err) {
+		if sqlutil.IsUniqueViolation(err) {
 			return ErrPLCAlreadyExists
 		}
 		return err
@@ -250,9 +252,9 @@ func (s *Store) Update(ctx context.Context, name string, p config.PLC) error {
 		        keep_alive = ?, path = ?, retention_days = ?, updated_at = ?
 		  WHERE name = ?`,
 		p.Name, p.Address, p.Slot, p.SocketTimeout, p.ScanRate,
-		boolToInt(p.KeepAlive), p.Path, p.RetentionDays, now, name)
+		sqlutil.BoolToInt(p.KeepAlive), p.Path, p.RetentionDays, now, name)
 	if err != nil {
-		if isUniqueViolation(err) {
+		if sqlutil.IsUniqueViolation(err) {
 			return ErrPLCAlreadyExists
 		}
 		return err
@@ -345,7 +347,7 @@ func (s *Store) Seed(ctx context.Context, plcs []config.PLC) error {
 			`INSERT INTO plcs(name, address, slot, socket_timeout, scan_rate, keep_alive, path, retention_days, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			p.Name, p.Address, p.Slot, p.SocketTimeout, p.ScanRate,
-			boolToInt(p.KeepAlive), p.Path, p.RetentionDays, now, now)
+			sqlutil.BoolToInt(p.KeepAlive), p.Path, p.RetentionDays, now, now)
 		if err != nil {
 			return err
 		}
@@ -392,35 +394,10 @@ func insertTags(ctx context.Context, tx *sql.Tx, plcID int64, tags []config.TagD
 			`INSERT INTO plc_tags(plc_id, name, type, writable, dcmd_enabled, opcua_write_enabled,
 			                      deadband_abs, deadband_pct, retention_days)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			plcID, tag.Name, tag.Type, boolToInt(tag.Writable), boolToInt(tag.DCMDEnabled),
-			boolToInt(tag.OPCUAEnabled), tag.Deadband.Absolute, tag.Deadband.Percent, tag.RetentionDays); err != nil {
+			plcID, tag.Name, tag.Type, sqlutil.BoolToInt(tag.Writable), sqlutil.BoolToInt(tag.DCMDEnabled),
+			sqlutil.BoolToInt(tag.OPCUAEnabled), tag.Deadband.Absolute, tag.Deadband.Percent, tag.RetentionDays); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// boolToInt converts a Go bool to SQLite integer (0/1).
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
-// isUniqueViolation reports whether err is a UNIQUE constraint failure.
-func isUniqueViolation(err error) bool {
-	return err != nil && containsStr(err.Error(), "UNIQUE constraint failed")
-}
-
-func containsStr(s, substr string) bool {
-	if len(substr) > len(s) {
-		return false
-	}
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

@@ -137,7 +137,7 @@ func TestUserStore_Delete(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 
-	user, _ := s.Create(ctx, "alice", "pass", RoleAdmin)
+	user, _ := s.Create(ctx, "alice", "pass", RoleViewer)
 	if err := s.Delete(ctx, user.ID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}

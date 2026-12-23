@@ -116,7 +116,7 @@ If LGB logs report that the certificate is not valid for `mosquitto`, confirm th
 
 `LGB_AUTH_ADMIN_PASSWORD` is used only while `users.db` is empty. After the first start the persisted hash wins, so changing or regenerating the value in `$LGB_HOME/.env` does not reset the password. Do not delete persisted data to recover an account; reset the password instead. If the password entry has already been removed from `.env`, use the opt-in `docker/production/no-bootstrap.yml` override for the Compose commands below; it uses Compose's `!reset` tag to clear the variable from the container environment.
 
-`lgb users reset-password` updates only the named user's password. Every other user, its role, and the historian are preserved. The password is never passed on the command line: on a terminal it is prompted twice with hidden input, in a pipeline it is read from one line of stdin, and the existing policy still applies (at least 12 characters, at most 72 bytes).
+`lgb users reset-password` updates only the named user's password. Every other user, its role, and the historian are preserved. The user's open sessions end. The password is never passed on the command line: on a terminal it is prompted twice with hidden input, in a pipeline it is read from one line of stdin, and the existing policy still applies (at least 12 characters, at most 72 bytes).
 
 The command writes directly to `users.db`, so the gateway must be stopped first; there is no lock detection.
 

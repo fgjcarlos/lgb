@@ -84,7 +84,7 @@ func assertSingleUserAudit(t *testing.T, events []auth.AuditEvent, action, actor
 func TestUserAudit_Create_EmitsUserCreate(t *testing.T) {
 	env := newUsersAuditEnv(t)
 	admin := env.seedUser(t, "root", auth.RoleAdmin)
-	tok := adminToken(t, env.tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, env.tokens, admin)
 
 	resp := doRequest(t, http.MethodPost, env.baseURL+"/api/users",
 		`{"username":"bob","password":"password1234","role":"viewer"}`, tok)
@@ -105,7 +105,7 @@ func TestUserAudit_Create_EmitsUserCreate(t *testing.T) {
 func TestUserAudit_Create_QuotesUsername(t *testing.T) {
 	env := newUsersAuditEnv(t)
 	admin := env.seedUser(t, "root", auth.RoleAdmin)
-	tok := adminToken(t, env.tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, env.tokens, admin)
 
 	resp := doRequest(t, http.MethodPost, env.baseURL+"/api/users",
 		`{"username":"x role=admin","password":"password1234","role":"viewer"}`, tok)
@@ -123,7 +123,7 @@ func TestUserAudit_RoleChange_EmitsUserRoleChange(t *testing.T) {
 	env := newUsersAuditEnv(t)
 	admin := env.seedUser(t, "root", auth.RoleAdmin)
 	bob := env.seedUser(t, "bob", auth.RoleViewer)
-	tok := adminToken(t, env.tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, env.tokens, admin)
 
 	resp := doRequest(t, http.MethodPut, fmt.Sprintf("%s/api/users/%d/role", env.baseURL, bob.ID),
 		`{"role":"operator"}`, tok)
@@ -139,7 +139,7 @@ func TestUserAudit_PasswordReset_EmitsUserPasswordReset(t *testing.T) {
 	env := newUsersAuditEnv(t)
 	admin := env.seedUser(t, "root", auth.RoleAdmin)
 	bob := env.seedUser(t, "bob", auth.RoleViewer)
-	tok := adminToken(t, env.tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, env.tokens, admin)
 
 	resp := doRequest(t, http.MethodPut, fmt.Sprintf("%s/api/users/%d/password", env.baseURL, bob.ID),
 		`{"password":"newpassword99"}`, tok)
@@ -155,7 +155,7 @@ func TestUserAudit_Delete_EmitsUserDelete(t *testing.T) {
 	env := newUsersAuditEnv(t)
 	admin := env.seedUser(t, "root", auth.RoleAdmin)
 	bob := env.seedUser(t, "bob", auth.RoleOperator)
-	tok := adminToken(t, env.tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, env.tokens, admin)
 
 	resp := doRequest(t, http.MethodDelete, fmt.Sprintf("%s/api/users/%d", env.baseURL, bob.ID), "", tok)
 	resp.Body.Close()
@@ -173,8 +173,8 @@ func TestUserAudit_RejectedMutations_EmitNothing(t *testing.T) {
 	env := newUsersAuditEnv(t)
 	admin := env.seedUser(t, "root", auth.RoleAdmin)
 	bob := env.seedUser(t, "bob", auth.RoleViewer)
-	adminTok := adminToken(t, env.tokens, admin.ID, admin.Username)
-	viewerTok := viewerToken(t, env.tokens, bob.ID, bob.Username)
+	adminTok := sessionToken(t, env.tokens, admin)
+	viewerTok := sessionToken(t, env.tokens, bob)
 
 	cases := []struct {
 		name, method, path, body, tok string

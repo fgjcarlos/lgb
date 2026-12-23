@@ -4,8 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Users } from "@/pages/Users";
 
+const logout = vi.hoisted(() => vi.fn());
 vi.mock("@/contexts/auth", () => ({
-  useAuth: () => ({ getWsToken: () => "tok", user: { id: 1, username: "root", role: "admin" } }),
+  useAuth: () => ({ logout, getWsToken: () => "tok", user: { id: 1, username: "root", role: "admin" } }),
 }));
 
 const json = (body: unknown) => new Response(JSON.stringify(body));
@@ -60,6 +61,22 @@ describe("Users", () => {
     const [path, init] = puts()[0];
     expect(path).toBe("/api/users/2/role");
     expect(JSON.parse(init.body)).toEqual({ role: "operator" });
+  });
+
+  it("signs the admin out after changing their own password", async () => {
+    const root = { ...bob, id: 1, username: "root" };
+    fetchMock.mockImplementation(async (path: string) =>
+      path.endsWith("/password")
+        ? new Response(null, { status: 204 })
+        : json({ data: [root], pagination: { limit: 100, offset: 0, count: 1 } }),
+    );
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Change password for root" }));
+    expect(screen.getByText(/You will be signed out everywhere/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("New password"), "correct-horse-1");
+    await userEvent.type(screen.getByLabelText("Confirm password"), "correct-horse-1");
+    await userEvent.click(screen.getByRole("button", { name: "Update password" }));
+    await waitFor(() => expect(logout).toHaveBeenCalledOnce());
   });
 
   it("lets an admin change a user's password", async () => {

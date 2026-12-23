@@ -237,6 +237,38 @@ func (s *Store) DeleteRule(ctx context.Context, id int64) error {
 	return nil
 }
 
+// DeleteRulesByPLC removes every rule for the PLC and returns how many there were.
+func (s *Store) DeleteRulesByPLC(ctx context.Context, plc string) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM tag_acl WHERE plc = ?`, plc)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RenamePLC moves every rule from one PLC name to another and returns how many
+// moved. Rules already stored under newName belong to no PLC (names are unique),
+// so they are dropped rather than granted to the renamed one.
+func (s *Store) RenamePLC(ctx context.Context, oldName, newName string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tag_acl WHERE plc = ?`, newName); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE tag_acl SET plc = ? WHERE plc = ?`, newName, oldName)
+	if err != nil {
+		return 0, err
+	}
+	moved, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return moved, tx.Commit()
+}
+
 // CanWrite reports whether the given role is allowed to write the specified
 // (plc, tag) pair. Returns (true, nil) only when an exact-match row with
 // allow_write=1 exists. Any other case — no row, allow_write=0 — returns

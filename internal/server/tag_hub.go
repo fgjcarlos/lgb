@@ -20,6 +20,8 @@ type tagSubscriber struct {
 	active bool
 	ch     chan plc.TagUpdate
 	cov    *cov.Filter // per-subscriber change-on-value state (#60); nil = off
+
+	recheck chan struct{} // signals that the session behind the stream may have ended
 }
 
 // newTagSubscriber returns a subscriber with a buffer of size updates. With
@@ -27,7 +29,7 @@ type tagSubscriber struct {
 // updates never affect other subscribers. heartbeat > 0 re-sends unchanged
 // values after that interval (#122).
 func newTagSubscriber(buffer int, changeOnValue bool, heartbeat time.Duration) *tagSubscriber {
-	sub := &tagSubscriber{ch: make(chan plc.TagUpdate, buffer)}
+	sub := &tagSubscriber{ch: make(chan plc.TagUpdate, buffer), recheck: make(chan struct{}, 1)}
 	if changeOnValue {
 		sub.cov = cov.NewHeartbeatFilter(heartbeat)
 	}
@@ -49,6 +51,19 @@ func (h *tagHub) unregister(sub *tagSubscriber) {
 	defer h.mu.Unlock()
 	delete(h.clients, sub)
 	close(sub.ch)
+}
+
+// recheckSessions makes every open stream verify its session now. Call it after
+// a change that ends sessions, so the stream does not outlive them.
+func (h *tagHub) recheckSessions() {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for sub := range h.clients {
+		select {
+		case sub.recheck <- struct{}{}:
+		default: // a check is already pending
+		}
+	}
 }
 
 func (h *tagHub) publish(update plc.TagUpdate) {

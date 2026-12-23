@@ -460,6 +460,10 @@ func (m *mockBackupScheduler) Stop() error {
 	return nil
 }
 
+func (m *mockBackupScheduler) Trigger(func(error)) error { return nil }
+
+func (m *mockBackupScheduler) Running() bool { return false }
+
 func (m *mockBackupScheduler) StartWasCalled() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

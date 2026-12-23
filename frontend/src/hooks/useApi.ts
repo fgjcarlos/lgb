@@ -321,7 +321,11 @@ export function useUpdatePLC(): UseMutationResult<
         
         body: JSON.stringify(plc),
       }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["plcs"] }),
+    onSuccess: () => {
+      // Write rules follow the PLC when it is renamed or deleted.
+      queryClient.invalidateQueries({ queryKey: ["acl"] });
+      return queryClient.invalidateQueries({ queryKey: ["plcs"] });
+    },
   });
 }
 
@@ -337,7 +341,11 @@ export function useDeletePLC(): UseMutationResult<
         method: "DELETE",
         
       }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["plcs"] }),
+    onSuccess: () => {
+      // Write rules follow the PLC when it is renamed or deleted.
+      queryClient.invalidateQueries({ queryKey: ["acl"] });
+      return queryClient.invalidateQueries({ queryKey: ["plcs"] });
+    },
   });
 }
 

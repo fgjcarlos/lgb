@@ -103,7 +103,7 @@ func (s *Server) registerViewerRoute(mux *http.ServeMux, pattern string, h http.
 	}
 	// RequireRole is an exact-match allowlist, so viewer+ lists every role.
 	mux.Handle(pattern, withMiddleware(h,
-		authMiddleware(s.authTokens),
+		s.authMiddleware(),
 		auth.RequireRole(auth.RoleViewer, auth.RoleOperator, auth.RoleAdmin)))
 }
 

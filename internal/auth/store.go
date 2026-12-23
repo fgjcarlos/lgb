@@ -18,6 +18,7 @@ import (
 var (
 	ErrUserNotFound      = errors.New("user not found")
 	ErrUserAlreadyExists = errors.New("user already exists")
+	ErrLastAdmin         = errors.New("operation would leave no admin user")
 )
 
 // compareHash is a seam so tests can observe bcrypt comparisons.
@@ -89,7 +90,7 @@ func (s *UserStore) Create(ctx context.Context, username, password string, role 
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
-	return &User{ID: id, Username: username, Role: role, CreatedAt: now}, nil
+	return &User{ID: id, Username: username, PasswordHash: string(hash), Role: role, CreatedAt: now}, nil
 }
 
 func (s *UserStore) GetByUsername(ctx context.Context, username string) (*User, error) {
@@ -117,19 +118,19 @@ func (s *UserStore) List(ctx context.Context) ([]User, error) {
 	return users, rows.Err()
 }
 
+// keepsAdmin guards a statement on one user: it matches unless that user is the
+// only admin. Being part of the statement, it also holds for concurrent requests.
+const keepsAdmin = `(role <> 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)`
+
+// UpdateRole changes a user's role. It returns ErrLastAdmin instead of demoting
+// the only admin.
 func (s *UserStore) UpdateRole(ctx context.Context, id int64, role Role) error {
 	if !role.Valid() {
 		return fmt.Errorf("invalid role %q", role)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE users SET role = ? WHERE id = ?`, string(role), id)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrUserNotFound
-	}
-	return nil
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET role = ?1 WHERE id = ?2 AND (?1 = 'admin' OR `+keepsAdmin+`)`, string(role), id)
+	return s.guardedResult(ctx, id, res, err)
 }
 
 func (s *UserStore) UpdatePassword(ctx context.Context, id int64, password string) error {
@@ -148,16 +149,25 @@ func (s *UserStore) UpdatePassword(ctx context.Context, id int64, password strin
 	return nil
 }
 
+// Delete removes a user. It returns ErrLastAdmin instead of removing the only
+// admin.
 func (s *UserStore) Delete(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ? AND `+keepsAdmin, id)
+	return s.guardedResult(ctx, id, res, err)
+}
+
+// guardedResult tells why a keepsAdmin statement matched no row.
+func (s *UserStore) guardedResult(ctx context.Context, id int64, res sql.Result, err error) error {
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrUserNotFound
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
 	}
-	return nil
+	if _, err := s.GetByID(ctx, id); err != nil {
+		return err
+	}
+	return ErrLastAdmin
 }
 
 func (s *UserStore) Count(ctx context.Context) (int, error) {

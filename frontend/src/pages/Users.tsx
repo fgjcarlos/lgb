@@ -101,8 +101,8 @@ export function Users() {
         <CardHeader>
           <CardTitle>Existing users</CardTitle>
           <CardDescription>
-            Role changes ask for confirmation. Deleting an admin is rejected if
-            it would leave no admins.
+            Role changes ask for confirmation. The last admin can be neither
+            deleted nor given another role.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -381,6 +381,7 @@ function UserRowItem({ user, onChanged }: UserRowItemProps) {
       <TableCell className="flex items-center">
         <ChangePasswordDialog
           user={user}
+          isSelf={isSelf}
           onChanged={() => {
             setRowError(null);
             setRowNotice("Password updated.");
@@ -423,10 +424,16 @@ function UserRowItem({ user, onChanged }: UserRowItemProps) {
 
 interface ChangePasswordDialogProps {
   user: UserRow;
+  isSelf: boolean;
   onChanged: () => void;
 }
 
-function ChangePasswordDialog({ user, onChanged }: ChangePasswordDialogProps) {
+function ChangePasswordDialog({
+  user,
+  isSelf,
+  onChanged,
+}: ChangePasswordDialogProps) {
+  const { logout } = useAuth();
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -439,6 +446,11 @@ function ChangePasswordDialog({ user, onChanged }: ChangePasswordDialogProps) {
         body: JSON.stringify({ password: newPassword }),
       }),
     onSuccess: () => {
+      if (isSelf) {
+        // The server has ended this session along with the old password.
+        void logout();
+        return;
+      }
       setOpen(false);
       onChanged();
     },
@@ -490,8 +502,10 @@ function ChangePasswordDialog({ user, onChanged }: ChangePasswordDialogProps) {
           <DialogHeader>
             <DialogTitle>Change password for {user.username}</DialogTitle>
             <DialogDescription>
-              At least 12 characters. The user signs in with the new password
-              from now on.
+              At least 12 characters.{" "}
+              {isSelf
+                ? "You will be signed out everywhere and need to sign in again."
+                : "The user is signed out everywhere and needs the new password to sign in again."}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">

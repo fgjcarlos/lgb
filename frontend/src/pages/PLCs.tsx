@@ -328,8 +328,8 @@ function PLCRowItem({ plc, onEdit }: PLCRowItemProps) {
               <AlertDialogHeader>
                 <AlertDialogTitle>Delete {plc.name}?</AlertDialogTitle>
                 <AlertDialogDescription>
-                  This stops polling immediately and removes the PLC and its
-                  tags. This action cannot be undone.
+                  This stops polling immediately and removes the PLC, its
+                  tags and its write access rules. This action cannot be undone.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

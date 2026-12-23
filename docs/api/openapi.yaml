@@ -664,7 +664,11 @@ paths:
   /api/auth/refresh:
     post:
       summary: Re-issue a JWT for the current session
-      description: Requires an existing valid bearer token; returns a fresh one.
+      description: >-
+        Requires a live session; returns a fresh token with the user's current
+        name and role. A session ends when its token expires, its user is
+        deleted or the user's password changes; every authenticated endpoint
+        then answers 401.
       responses:
         "200":
           description: New token issued.
@@ -771,7 +775,9 @@ paths:
         "4001":
           description: |
             WebSocket close code 4001 — authentication failed. Sent when no auth
-            frame is received within 5 seconds, or the token is missing/invalid.
+            frame is received within 5 seconds, the token is missing/invalid, or
+            the session ends while streaming (user deleted, password changed or
+            token expired).
 
   /api/historian/query:
     get:
@@ -1024,7 +1030,7 @@ paths:
           description: User not found.
     delete:
       summary: Delete a user
-      description: Admin only. Rejects deletion of the last remaining admin.
+      description: Admin only. Ends every session the user has open. Rejects deletion of the last remaining admin.
       responses:
         "204":
           description: User deleted.
@@ -1044,7 +1050,7 @@ paths:
   /api/users/{id}/role:
     put:
       summary: Update a user's role
-      description: Admin only.
+      description: Admin only. Applies to the user's next request. The last admin cannot be demoted.
       parameters:
         - name: id
           in: path
@@ -1077,11 +1083,17 @@ paths:
           description: Caller is not an admin.
         "404":
           description: User not found.
+        "409":
+          description: Cannot demote the last admin (`last_admin`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/users/{id}/password:
     put:
       summary: Update a user's password
-      description: Admin only.
+      description: Admin only. Ends every session the user has open, including the caller's own when changing their own password.
       parameters:
         - name: id
           in: path
@@ -1110,7 +1122,11 @@ paths:
   /api/backup/trigger:
     post:
       summary: Trigger an async backup run
-      description: Admin only. Returns 202 immediately; subsequent triggers return 409 while a backup is running.
+      description: >-
+        Admin only. Runs the same cycle as the schedule: a fresh historian
+        snapshot, then a backup to every configured repository. Returns 202
+        immediately and audits `backup.trigger`; returns 409 while a backup,
+        scheduled or triggered, is running.
       responses:
         "202":
           description: Backup triggered.
@@ -1122,13 +1138,19 @@ paths:
                 properties:
                   status:
                     type: string
-                    example: triggered
+                    example: started
         "401":
           description: Missing or invalid bearer token.
         "403":
           description: Caller is not an admin.
         "409":
           description: A backup run is already in progress.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: The gateway is shutting down.
           content:
             application/json:
               schema:
@@ -1334,7 +1356,8 @@ paths:
         Admin only. Replaces all fields of the named PLC atomically (tags
         replaced wholesale). Validates, stores, triggers Reload, and audits.
         The `name` in the body may differ from the URL if renaming; a rename
-        that collides with an existing PLC returns 409.
+        that collides with an existing PLC returns 409. On a rename, the PLC's
+        write ACL rules move to the new name.
       requestBody:
         required: true
         content:
@@ -1377,7 +1400,7 @@ paths:
 
     delete:
       summary: Delete a PLC
-      description: Admin only. Removes the PLC and all its tags; triggers Reload; audits.
+      description: Admin only. Removes the PLC, all its tags and its write ACL rules; triggers Reload; audits.
       responses:
         "204":
           description: PLC deleted.

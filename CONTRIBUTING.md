@@ -64,8 +64,8 @@ pull requests.
 ## Review and merge policy
 
 - All changes to `main` go through pull requests.
-- Code owner review is required before merging.
-- Stale approvals are dismissed after new commits.
+- The `Backend tests` and `Frontend build` checks must pass before merging.
+- `main` keeps a linear history: PRs are squashed or rebased, not merged with a merge commit.
 - Conversations must be resolved before merge.
 - The maintainer may request changes, re-scope a PR, or close it if it does not fit the roadmap.
 

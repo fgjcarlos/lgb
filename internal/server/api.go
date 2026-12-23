@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -202,6 +203,26 @@ func (s *Server) authMiddleware() func(http.Handler) http.Handler {
 	return auth.Middleware(s.authTokens, s.userStore)
 }
 
+// tagStreamBuffer is how many updates may wait for a realtime client. A scan
+// delivers all the tags of a PLC at once, so it must hold several scans.
+const tagStreamBuffer = 1024
+
+// jsonValue returns v, or nil for the NaN and infinite REALs a PLC can hold:
+// JSON has no such numbers and one would invalidate the whole message.
+func jsonValue(v any) any {
+	var f float64
+	switch n := v.(type) {
+	case float32:
+		f = float64(n)
+	case float64:
+		f = n
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil
+	}
+	return v
+}
+
 // PublishTagUpdate pushes a PLC tag update to realtime API subscribers.
 func (s *Server) PublishTagUpdate(update plc.TagUpdate) {
 	if s.tagHub != nil {
@@ -281,7 +302,7 @@ func (s *Server) handleTagsWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sub := newTagSubscriber(16, s.cfg.ChangeOnValue.Realtime, config.HeartbeatInterval(s.cfg.ChangeOnValue.RealtimeHeartbeat))
+	sub := newTagSubscriber(tagStreamBuffer, s.cfg.ChangeOnValue.Realtime, config.HeartbeatInterval(s.cfg.ChangeOnValue.RealtimeHeartbeat))
 	sub.setFilter(r.URL.Query().Get("plc"), r.URL.Query().Get("tag"))
 	s.tagHub.register(sub)
 	defer s.tagHub.unregister(sub)
@@ -330,7 +351,7 @@ func (s *Server) handleTagsWebSocket(w http.ResponseWriter, r *http.Request) {
 					Value     any       `json:"value"`
 					Quality   string    `json:"quality"`
 					Timestamp time.Time `json:"timestamp"`
-				}{Type: "tag_update", PLC: update.PLCName, Tag: update.Tag, Value: update.Value, Quality: update.Quality, Timestamp: update.Timestamp}
+				}{Type: "tag_update", PLC: update.PLCName, Tag: update.Tag, Value: jsonValue(update.Value), Quality: update.Quality, Timestamp: update.Timestamp}
 				if err := writeJSONMessage(msg); err != nil {
 					cancel()
 					writeErr <- err
@@ -443,7 +464,7 @@ func flattenSnapshot(snapshot map[string]map[string]plc.TagValue) []tagResponse 
 	rows := make([]tagResponse, 0)
 	for plcName, tags := range snapshot {
 		for tagName, value := range tags {
-			rows = append(rows, tagResponse{PLC: plcName, Tag: tagName, Value: value.Value, Quality: value.Quality, Timestamp: value.Timestamp})
+			rows = append(rows, tagResponse{PLC: plcName, Tag: tagName, Value: jsonValue(value.Value), Quality: value.Quality, Timestamp: value.Timestamp})
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool {

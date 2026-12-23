@@ -46,8 +46,12 @@ type PLCManager interface {
 // tagUpdateHook is implemented by PLC managers that can fan out scanned tag
 // updates to additional consumers such as the realtime WebSocket API.
 type tagUpdateHook interface {
-	AddTagCallback(func(plc.TagUpdate))
+	AddTagCallback(plc.TagCallback)
 }
+
+// The hook is looked up at run time: without this check a changed signature
+// would silently leave the realtime API without data.
+var _ tagUpdateHook = (*plc.Manager)(nil)
 
 // SparkplugNode is the interface the Sparkplug edge node must satisfy
 // for server lifecycle integration. Same pattern as PLCManager. (design §9)

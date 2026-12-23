@@ -67,6 +67,7 @@ type Manager struct {
 	factory   DriverFactory
 	tagCb     TagCallback
 	callbacks []TagCallback
+	connCb    func(plcName string, connected bool) // nil when unset
 
 	mu      sync.RWMutex
 	workers map[string]*plcWorker // keyed by PLC name
@@ -355,6 +356,18 @@ func (m *Manager) runWorker(ctx context.Context, name string, d Driver, plcCfg c
 	log.Info("plc manager: connected")
 	status.setConnected(time.Now())
 
+	m.mu.RLock()
+	connCb := m.connCb
+	m.mu.RUnlock()
+	announced := false
+	announce := func(connected bool) {
+		if connected != announced && connCb != nil {
+			connCb(name, connected)
+		}
+		announced = connected
+	}
+	defer announce(false)
+
 	// Determine scan rate from config; default to 1 second if absent or unparseable.
 	scanRate := scanRateOf(plcCfg)
 
@@ -373,6 +386,7 @@ func (m *Manager) runWorker(ctx context.Context, name string, d Driver, plcCfg c
 			if !d.Connected() {
 				log.Warn("plc manager: not connected, attempting reconnect")
 				status.setDisconnected()
+				announce(false)
 				if err := reconnect(ctx, d, log, status); err != nil {
 					return
 				}
@@ -467,6 +481,8 @@ func (m *Manager) runWorker(ctx context.Context, name string, d Driver, plcCfg c
 				}
 			}
 			status.recordScan(scanStart, time.Now())
+			// After the scan: its values are already with the tag callbacks.
+			announce(d.Connected())
 		}
 	}
 }
@@ -521,6 +537,17 @@ func (m *Manager) AddTagCallback(cb TagCallback) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.callbacks = append(m.callbacks, cb)
+}
+
+// SetConnectionCallback registers cb to be told when a PLC becomes available,
+// after the first scan of a connection, and when it stops being so: the
+// connection was lost, or its worker ended because the PLC was edited, removed
+// or the manager stopped. cb runs on the scan goroutine and must not block.
+// Call it before Start.
+func (m *Manager) SetConnectionCallback(cb func(plcName string, connected bool)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.connCb = cb
 }
 
 // WriteTag writes val to the named tag on the named PLC by delegating to the

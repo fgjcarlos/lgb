@@ -16,7 +16,7 @@ func TestBuildNBIRTH_SeqIsZero(t *testing.T) {
 		seq.Next()
 	}
 
-	data, err := sparkplug.BuildNBIRTH(&seq, nil, 0)
+	data, err := sparkplug.BuildNBIRTH(&seq, 0)
 	if err != nil {
 		t.Fatalf("BuildNBIRTH returned error: %v", err)
 	}
@@ -27,30 +27,6 @@ func TestBuildNBIRTH_SeqIsZero(t *testing.T) {
 	}
 	if p.GetSeq() != 0 {
 		t.Errorf("NBIRTH seq = %d; want 0", p.GetSeq())
-	}
-}
-
-func TestBuildNBIRTH_RoundTrip(t *testing.T) {
-	t.Parallel()
-	var seq sparkplug.SeqTracker
-
-	tags := []sparkplug.TagDef{
-		{Name: "Motor.Speed", SparkplugType: "Float"},
-		{Name: "Motor.Running", SparkplugType: "Boolean"},
-	}
-
-	data, err := sparkplug.BuildNBIRTH(&seq, tags, 0)
-	if err != nil {
-		t.Fatalf("BuildNBIRTH returned error: %v", err)
-	}
-
-	var p pb.Payload
-	if err := proto.Unmarshal(data, &p); err != nil {
-		t.Fatalf("Unmarshal failed: %v", err)
-	}
-	// +1 for the bdSeq metric that BuildNBIRTH always prepends.
-	if len(p.Metrics) < 3 {
-		t.Fatalf("expected at least 3 metrics (bdSeq + 2 tags), got %d", len(p.Metrics))
 	}
 }
 
@@ -77,36 +53,12 @@ func TestBuildNDEATH_CarriesBdSeq(t *testing.T) {
 	}
 }
 
-func TestBuildDBIRTH_ContainsAllMetrics(t *testing.T) {
-	t.Parallel()
-	tagValues := map[string]any{
-		"Motor.Speed":   float32(1200.5),
-		"Motor.Running": true,
-		"Temp":          int32(72),
-	}
-
-	data, err := sparkplug.BuildDBIRTH("plc-a", tagValues, 1)
-	if err != nil {
-		t.Fatalf("BuildDBIRTH returned error: %v", err)
-	}
-
-	var p pb.Payload
-	if err := proto.Unmarshal(data, &p); err != nil {
-		t.Fatalf("Unmarshal failed: %v", err)
-	}
-	if len(p.Metrics) != 3 {
-		t.Errorf("expected 3 metrics, got %d", len(p.Metrics))
-	}
-}
-
 func TestBuildDDATA_EncodesTagUpdate(t *testing.T) {
 	t.Parallel()
 	ts := time.Date(2026, 5, 23, 12, 0, 0, 0, time.UTC)
-	updates := []sparkplug.TagUpdate{
-		{PLCName: "plc-a", Tag: "Motor.Speed", Value: float32(1200.5), Timestamp: ts},
-	}
+	update := sparkplug.TagUpdate{PLCName: "plc-a", Tag: "Motor.Speed", Value: float32(1200.5), Timestamp: ts}
 
-	data, err := sparkplug.BuildDDATA(updates, 5)
+	data, err := sparkplug.BuildDDATA(sparkplug.TagDef{Name: update.Tag, SparkplugType: "Float"}, update, 5)
 	if err != nil {
 		t.Fatalf("BuildDDATA returned error: %v", err)
 	}
@@ -150,11 +102,9 @@ func TestBuildDDEATH_EmptyMetrics(t *testing.T) {
 func TestBuildDDATA_BadQuality_IsNullTrue(t *testing.T) {
 	t.Parallel()
 	ts := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
-	updates := []sparkplug.TagUpdate{
-		{PLCName: "plc-a", Tag: "Pressure", Value: float32(42), Timestamp: ts, Quality: "bad"},
-	}
+	update := sparkplug.TagUpdate{PLCName: "plc-a", Tag: "Pressure", Value: float32(42), Timestamp: ts, Quality: "bad"}
 
-	data, err := sparkplug.BuildDDATA(updates, 3)
+	data, err := sparkplug.BuildDDATA(sparkplug.TagDef{Name: update.Tag, SparkplugType: "Float"}, update, 3)
 	if err != nil {
 		t.Fatalf("BuildDDATA returned error: %v", err)
 	}
@@ -177,11 +127,9 @@ func TestBuildDDATA_BadQuality_IsNullTrue(t *testing.T) {
 func TestBuildDDATA_GoodQuality_IsNullFalse(t *testing.T) {
 	t.Parallel()
 	ts := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
-	updates := []sparkplug.TagUpdate{
-		{PLCName: "plc-a", Tag: "Pressure", Value: float32(42), Timestamp: ts, Quality: "good"},
-	}
+	update := sparkplug.TagUpdate{PLCName: "plc-a", Tag: "Pressure", Value: float32(42), Timestamp: ts, Quality: "good"}
 
-	data, err := sparkplug.BuildDDATA(updates, 4)
+	data, err := sparkplug.BuildDDATA(sparkplug.TagDef{Name: update.Tag, SparkplugType: "Float"}, update, 4)
 	if err != nil {
 		t.Fatalf("BuildDDATA returned error: %v", err)
 	}

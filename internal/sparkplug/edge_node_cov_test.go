@@ -20,9 +20,10 @@ func startCOVNode(t *testing.T, changeOnValue bool) (*sparkplug.EdgeNode, *mockM
 		GroupID:       "plant-a",
 		NodeID:        "lgb-1",
 		Client:        mc,
-		Devices:       []sparkplug.DeviceConfig{{DeviceID: "plc-a"}},
+		Devices:       []sparkplug.DeviceConfig{{DeviceID: "plc-a", Tags: []sparkplug.TagDef{{Name: "Speed", SparkplugType: "Double"}}}},
 		ChangeOnValue: changeOnValue,
 	})
+	en.HandlePLCConnection("plc-a", true)
 	if err := en.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -140,10 +141,11 @@ func TestEdgeNode_COV_Heartbeat(t *testing.T) {
 		GroupID:                "plant-a",
 		NodeID:                 "lgb-1",
 		Client:                 mc,
-		Devices:                []sparkplug.DeviceConfig{{DeviceID: "plc-a"}},
+		Devices:                []sparkplug.DeviceConfig{{DeviceID: "plc-a", Tags: []sparkplug.TagDef{{Name: "Speed", SparkplugType: "Double"}}}},
 		ChangeOnValue:          true,
 		ChangeOnValueHeartbeat: heartbeat,
 	})
+	en.HandlePLCConnection("plc-a", true)
 	if err := en.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

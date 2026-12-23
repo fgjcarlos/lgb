@@ -36,18 +36,24 @@ func (f *flakyMQTTClient) Publish(ctx context.Context, topic string, qos byte, r
 	return f.mockMQTTClient.Publish(ctx, topic, qos, retained, payload)
 }
 
+// newRecoveryNode returns a node whose devices have a Float tag "T" and a
+// connected PLC.
 func newRecoveryNode(client *flakyMQTTClient, deviceIDs ...string) *sparkplug.EdgeNode {
 	var devices []sparkplug.DeviceConfig
 	for _, id := range deviceIDs {
-		devices = append(devices, sparkplug.DeviceConfig{DeviceID: id})
+		devices = append(devices, sparkplug.DeviceConfig{DeviceID: id, Tags: []sparkplug.TagDef{{Name: "T", SparkplugType: "Float"}}})
 	}
-	return sparkplug.NewEdgeNode(sparkplug.EdgeNodeConfig{
+	en := sparkplug.NewEdgeNode(sparkplug.EdgeNodeConfig{
 		GroupID:      "plant-a",
 		NodeID:       "lgb-1",
 		Client:       client,
 		Devices:      devices,
 		RetryOptions: &retry.Options{Initial: time.Millisecond, Max: 5 * time.Millisecond},
 	})
+	for _, id := range deviceIDs {
+		en.HandlePLCConnection(id, true)
+	}
+	return en
 }
 
 func startNode(t *testing.T, en *sparkplug.EdgeNode) {
@@ -165,48 +171,60 @@ func TestEdgeNode_Stop_WhileBrokerDown(t *testing.T) {
 	waitOnline(t, en)
 }
 
-// TestEdgeNode_Reload_FollowsPLCs: devices added and removed at runtime are
-// born and declared dead, and data of a removed device is dropped.
+// TestEdgeNode_Reload_FollowsPLCs: devices added, edited and removed at runtime
+// are born and declared dead without disturbing the others, and data of a
+// removed device is dropped.
 func TestEdgeNode_Reload_FollowsPLCs(t *testing.T) {
 	t.Parallel()
 	c := &flakyMQTTClient{}
 	en := newRecoveryNode(c)
-	plcs := func(names ...string) *config.Config {
+	plcs := func(tag string, names ...string) *config.Config {
 		cfg := &config.Config{}
 		for _, n := range names {
-			cfg.PLCs = append(cfg.PLCs, config.PLC{Name: n, Tags: []config.TagDef{{Name: "T", Type: "Float"}}})
+			cfg.PLCs = append(cfg.PLCs, config.PLC{Name: n, Tags: []config.TagDef{{Name: tag, Type: "Float"}}})
 		}
 		return cfg
 	}
-	en.Reload(plcs("plc-a")) // before Start: only stored
-	if n := len(c.getPublished()); n != 0 {
-		t.Fatalf("Reload before Start published %d messages", n)
+	expect := func(what string, n int, want ...string) {
+		t.Helper()
+		if len(want) > 0 {
+			waitTopic(t, c, n, want[len(want)-1])
+		}
+		if got := topicsSince(c, n); !slices.Equal(got, want) {
+			t.Fatalf("%s published %v; want %v", what, got, want)
+		}
 	}
+	en.Reload(plcs("T", "plc-a"))
+	en.HandlePLCConnection("plc-a", true)
+	expect("reload before Start", 0)
 	startNode(t, en)
+	expect("start", 0, "NBIRTH", "DBIRTH/plc-a")
 
 	n := len(c.getPublished())
-	en.Reload(plcs("plc-a", "plc-b"))
-	if got, want := topicsSince(c, n), []string{"NBIRTH", "DBIRTH/plc-a", "DBIRTH/plc-b"}; !slices.Equal(got, want) {
-		t.Fatalf("add published %v; want %v", got, want)
+	en.Reload(plcs("T", "plc-a", "plc-b"))
+	expect("add", n) // not connected yet
+	en.HandlePLCConnection("plc-b", true)
+	expect("connect", n, "DBIRTH/plc-b")
+
+	// The PLC manager restarts the worker of an edited PLC.
+	n = len(c.getPublished())
+	en.Reload(plcs("T2", "plc-a", "plc-b"))
+	en.HandlePLCConnection("plc-a", false)
+	en.HandlePLCConnection("plc-a", true)
+	waitTopic(t, c, n, "DBIRTH/plc-a")
+	expect("edit", n, "DDEATH/plc-a", "DBIRTH/plc-a")
+	if got := metricsOf(t, c.getPublished()[n+1]); len(got) != 1 || got["T2"] == nil {
+		t.Fatalf("DBIRTH after edit has %v; want only T2", got)
 	}
 
 	n = len(c.getPublished())
-	en.Reload(plcs("plc-a", "plc-b"))
-	if got := topicsSince(c, n); len(got) != 0 {
-		t.Fatalf("unchanged reload published %v", got)
-	}
-
-	en.Reload(plcs("plc-b"))
-	if got, want := topicsSince(c, n), []string{"DDEATH/plc-a", "NBIRTH", "DBIRTH/plc-b"}; !slices.Equal(got, want) {
-		t.Fatalf("remove published %v; want %v", got, want)
-	}
+	en.Reload(plcs("T2", "plc-a"))
+	en.HandlePLCConnection("plc-b", false)
+	expect("remove", n, "DDEATH/plc-b")
 
 	n = len(c.getPublished())
-	for _, name := range []string{"plc-a", "plc-b"} {
-		en.HandleTagUpdate(sparkplug.TagUpdate{PLCName: name, Tag: "T", Value: float32(1), Timestamp: time.Now()})
+	for _, name := range []string{"plc-b", "plc-a"} {
+		en.HandleTagUpdate(sparkplug.TagUpdate{PLCName: name, Tag: "T2", Value: float32(1), Timestamp: time.Now()})
 	}
-	waitTopic(t, c, n, "DDATA/plc-b")
-	if got := topicsSince(c, n); !slices.Equal(got, []string{"DDATA/plc-b"}) {
-		t.Fatalf("data published %v; want only plc-b", got)
-	}
+	expect("data", n, "DDATA/plc-a")
 }

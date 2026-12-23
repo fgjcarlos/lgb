@@ -35,16 +35,19 @@ type Client interface {
 	IsConnected() bool
 	SetOnConnect(fn func())
 	SetConnectionLost(fn func(error))
+	// SetWill sets the will message sent by the next Connect.
+	SetWill(topic string, payload []byte, qos byte, retained bool)
 }
 
 // PahoClient wraps paho.mqtt.golang. Exported for compile-time interface
 // assertion in tests; construct via NewClient.
 type PahoClient struct {
-	client paho.Client
 	// initErr records invalid credential or TLS material found by NewClient;
 	// Connect returns it instead of dialing.
 	initErr      error
 	mu           sync.Mutex
+	opts         *paho.ClientOptions
+	client       paho.Client // replaced by every Connect
 	onConnectFn  func()
 	onConnLostFn func(error)
 }
@@ -90,10 +93,6 @@ func NewClient(opts Options) *PahoClient {
 	pahoOpts.SetKeepAlive(keepAlive)
 	pahoOpts.SetCleanSession(opts.CleanSession)
 
-	if opts.WillTopic != "" && len(opts.WillPayload) > 0 {
-		pahoOpts.SetWill(opts.WillTopic, string(opts.WillPayload), opts.WillQoS, opts.WillRetain)
-	}
-
 	pahoOpts.SetOnConnectHandler(func(_ paho.Client) {
 		pc.mu.Lock()
 		fn := pc.onConnectFn
@@ -112,8 +111,24 @@ func NewClient(opts Options) *PahoClient {
 		}
 	})
 
+	pc.opts = pahoOpts
 	pc.client = paho.NewClient(pahoOpts)
 	return pc
+}
+
+// SetWill sets the will message sent by the next Connect. It does not change
+// the will of a connection already established.
+func (c *PahoClient) SetWill(topic string, payload []byte, qos byte, retained bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.opts.SetBinaryWill(topic, payload, qos, retained)
+}
+
+// current returns the paho client of the latest connection.
+func (c *PahoClient) current() paho.Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.client
 }
 
 // IsTLSScheme reports whether paho dials brokerURL over TLS.
@@ -199,6 +214,7 @@ func waitToken(ctx context.Context, token paho.Token) error {
 }
 
 // Connect establishes the MQTT connection. Respects context cancellation.
+// Subscriptions of a previous connection are forgotten: subscribe again.
 func (c *PahoClient) Connect(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
@@ -209,8 +225,19 @@ func (c *PahoClient) Connect(ctx context.Context) error {
 		return fmt.Errorf("mqtt: connect: %w: %w", ErrMQTTConnect, c.initErr)
 	}
 
-	token := c.client.Connect()
-	if err := waitToken(ctx, token); err != nil {
+	// paho copies its options when the client is created, so only a new client
+	// picks up the current will.
+	c.mu.Lock()
+	if !c.client.IsConnected() {
+		c.client = paho.NewClient(c.opts)
+	}
+	client := c.client
+	c.mu.Unlock()
+
+	if err := waitToken(ctx, client.Connect()); err != nil {
+		if ctx.Err() != nil {
+			client.Disconnect(0) // abandon the attempt still in progress
+		}
 		return fmt.Errorf("mqtt: connect: %w: %w", ErrMQTTConnect, err)
 	}
 	return nil
@@ -218,16 +245,17 @@ func (c *PahoClient) Connect(ctx context.Context) error {
 
 // Disconnect gracefully disconnects with the given quiesce period in milliseconds.
 func (c *PahoClient) Disconnect(quiesce uint) {
-	c.client.Disconnect(quiesce)
+	c.current().Disconnect(quiesce)
 }
 
 // Publish sends a message. Returns ErrMQTTConnect if not connected.
 func (c *PahoClient) Publish(ctx context.Context, topic string, qos byte, retained bool, payload []byte) error {
-	if !c.client.IsConnected() {
+	client := c.current()
+	if !client.IsConnected() {
 		return fmt.Errorf("mqtt: publish: not connected: %w", ErrMQTTConnect)
 	}
 
-	token := c.client.Publish(topic, qos, retained, payload)
+	token := client.Publish(topic, qos, retained, payload)
 	if err := waitToken(ctx, token); err != nil {
 		return fmt.Errorf("mqtt: publish %q: %w: %w", topic, ErrMQTTPublish, err)
 	}
@@ -236,12 +264,13 @@ func (c *PahoClient) Publish(ctx context.Context, topic string, qos byte, retain
 
 // IsConnected returns true if the MQTT session is active.
 func (c *PahoClient) IsConnected() bool {
-	return c.client.IsConnected()
+	return c.current().IsConnected()
 }
 
 // Subscribe registers a handler for the given topic filter.
 func (c *PahoClient) Subscribe(ctx context.Context, topic string, qos byte, handler MessageHandler) error {
-	if !c.client.IsConnected() {
+	client := c.current()
+	if !client.IsConnected() {
 		return fmt.Errorf("mqtt: subscribe: not connected: %w", ErrMQTTSubscribe)
 	}
 
@@ -249,7 +278,7 @@ func (c *PahoClient) Subscribe(ctx context.Context, topic string, qos byte, hand
 		handler(msg.Topic(), msg.Payload())
 	}
 
-	token := c.client.Subscribe(topic, qos, callback)
+	token := client.Subscribe(topic, qos, callback)
 	if err := waitToken(ctx, token); err != nil {
 		return fmt.Errorf("mqtt: subscribe %q: %w: %w", topic, ErrMQTTSubscribe, err)
 	}
@@ -273,7 +302,7 @@ func (c *PahoClient) SetConnectionLost(fn func(error)) {
 
 // Unsubscribe removes the subscription for the given topic filter.
 func (c *PahoClient) Unsubscribe(ctx context.Context, topic string) error {
-	token := c.client.Unsubscribe(topic)
+	token := c.current().Unsubscribe(topic)
 	done := make(chan struct{})
 	go func() {
 		token.Wait()

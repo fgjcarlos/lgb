@@ -32,10 +32,7 @@ func TestIntegration_ConnectPublish(t *testing.T) {
 
 	sub := connectToBroker(t, ctx, mqtt.Options{ClientID: "test-sub"})
 	pub := connectToBroker(t, ctx, mqtt.Options{
-		ClientID:    "test-pub",
-		WillTopic:   "spBv1.0/test/NDEATH/node",
-		WillPayload: []byte{0x01},
-		WillQoS:     1,
+		ClientID: "test-pub",
 	})
 
 	const topic = "spBv1.0/test/NBIRTH/node"
@@ -54,6 +51,46 @@ func TestIntegration_ConnectPublish(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("the published message was not delivered")
+	}
+}
+
+// TestIntegration_WillPerConnection: the broker delivers the will set before the
+// latest Connect when that connection dies without a DISCONNECT.
+func TestIntegration_WillPerConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const topic = "lgb-test/will"
+
+	sub := connectToBroker(t, ctx, mqtt.Options{ClientID: "test-will-sub"})
+	got := make(chan string, 10)
+	if err := sub.Subscribe(ctx, topic, 1, func(_ string, p []byte) { got <- string(p) }); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	c := mqtt.NewClient(mqtt.Options{BrokerURL: testutil.MQTTBroker(), ClientID: "test-will", CleanSession: true})
+	t.Cleanup(func() { c.Disconnect(250) })
+	lost := make(chan error, 10)
+	c.SetConnectionLost(func(err error) { lost <- err })
+
+	for _, will := range []string{"first", "second"} {
+		c.SetWill(topic, []byte(will), 1, false)
+		if err := c.Connect(ctx); err != nil {
+			t.Fatalf("connect %s: %v", will, err)
+		}
+		// Another client with the same ID makes the broker drop this one.
+		connectToBroker(t, ctx, mqtt.Options{ClientID: "test-will"}).Disconnect(100)
+		select {
+		case p := <-got:
+			if p != will {
+				t.Fatalf("will = %q; want %q", p, will)
+			}
+		case <-ctx.Done():
+			t.Fatalf("will %q was not delivered", will)
+		}
+		select {
+		case <-lost:
+		case <-ctx.Done():
+			t.Fatal("the connection loss was not reported")
+		}
 	}
 }
 

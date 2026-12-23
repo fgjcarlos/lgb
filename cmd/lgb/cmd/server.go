@@ -254,6 +254,14 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 		factory = defaultPLCManagerFactory
 	}
 	plcMgr := factory(&liveCfg, tagCb)
+	// Sparkplug devices are born and declared dead as their PLCs come and go.
+	if node, ok := spNode.(interface{ HandlePLCConnection(string, bool) }); ok {
+		if m, ok := plcMgr.(interface {
+			SetConnectionCallback(func(plcName string, connected bool))
+		}); ok {
+			m.SetConnectionCallback(node.HandlePLCConnection)
+		}
+	}
 	logger.Info("plc manager created",
 		slog.String("component", "plc-manager"),
 		slog.Int("plc_count", len(storePLCs)))
@@ -494,13 +502,6 @@ func runtimeChecks(cfg *config.Config, spNode server.SparkplugNode, opcuaSrv ser
 
 // defaultSparkplugNodeFactory is the production SparkplugNodeFactory.
 func defaultSparkplugNodeFactory(cfg *config.Config) server.SparkplugNode {
-	// Build NDEATH payload for MQTT Will message per Sparkplug B spec.
-	// bdSeq=0 frozen: paho cannot update Will post-connect (R69-4).
-	// On controlled Stop(), an explicit NDEATH with the current bdSeq is
-	// published before Disconnect — the LWT is suppressed by the broker.
-	ndeathTopic := fmt.Sprintf("spBv1.0/%s/NDEATH/%s", cfg.MQTT.GroupID, cfg.MQTT.EdgeNodeID)
-	ndeathPayload, _ := sparkplug.BuildNDEATH(0)
-
 	keepAlive := 30 * time.Second
 	if cfg.MQTT.KeepAlive != "" {
 		if d, err := time.ParseDuration(cfg.MQTT.KeepAlive); err == nil && d > 0 {
@@ -508,12 +509,7 @@ func defaultSparkplugNodeFactory(cfg *config.Config) server.SparkplugNode {
 		}
 	}
 
-	mqttOpts := mqttOptions(cfg.MQTT, keepAlive, slog.Default())
-	mqttOpts.WillTopic = ndeathTopic
-	mqttOpts.WillPayload = ndeathPayload
-	mqttOpts.WillQoS = 1
-	mqttOpts.WillRetain = false
-	mqttClient := mqtt.NewClient(mqttOpts)
+	mqttClient := mqtt.NewClient(mqttOptions(cfg.MQTT, keepAlive, slog.Default()))
 
 	return sparkplug.NewEdgeNode(sparkplug.EdgeNodeConfig{
 		GroupID: cfg.MQTT.GroupID,

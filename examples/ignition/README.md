@@ -18,7 +18,9 @@ Under **MQTT Engine → Settings / Namespaces** (label varies by release), enabl
 
 Allow Engine to process births before data; NBIRTH/DBIRTH provide the online state and metric definitions, while NDEATH/DDEATH mark the corresponding node/device offline. Do not configure command publishing or subscribe to `NCMD` / `DCMD` for this read-only connection.
 
-LGB topic structure is `spBv1.0/<groupID>/<message-type>/<edgeNodeID>[/<deviceID>]`, using the `groupID` and `edgeNodeID` configured on LGB. Each PLC is a Sparkplug device; its configured PLC `name` is the device ID, and configured tag `name` values are the metric names. For example, with group `Factory`, edge node `LGB`, PLC `Line1`, and tag `Temperature`, expect device traffic such as `spBv1.0/Factory/DBIRTH/LGB/Line1` and `spBv1.0/Factory/DDATA/LGB/Line1`. LGB uses Sparkplug B protobuf payloads, not JSON. DBIRTH carries metric types/current values, and subsequent DDATA updates metric values. Bad-quality updates are encoded with Sparkplug `IsNull`.
+LGB topic structure is `spBv1.0/<groupID>/<message-type>/<edgeNodeID>[/<deviceID>]`, using the `groupID` and `edgeNodeID` configured on LGB. Each PLC is a Sparkplug device; its configured PLC `name` is the device ID, and configured tag `name` values are the metric names. For example, with group `Factory`, edge node `LGB`, PLC `Line1`, and tag `Temperature`, expect device traffic such as `spBv1.0/Factory/DBIRTH/LGB/Line1` and `spBv1.0/Factory/DDATA/LGB/Line1`. LGB uses Sparkplug B protobuf payloads, not JSON. DBIRTH carries every tag of the PLC with its type and current value, and subsequent DDATA updates metric values. A tag without a good value is sent with Sparkplug `IsNull` and no value.
+
+A PLC is born (`DBIRTH`) once LGB has connected to it and read it, and dies (`DDEATH`) when the connection is lost or the PLC is edited or removed, so a PLC that LGB has never reached does not appear. `NBIRTH` carries only `bdSeq` and `Node Control/Rebirth`; PLC tags are never listed at node level. LGB releases up to 0.1.0 did list them there, without values: if a screen or alarm uses those node-level tags, point it at the tag of the PLC device.
 
 ## 3. Verify tags, without writing
 
@@ -29,6 +31,7 @@ Use tag reads and history/diagnostics only. Do not test writes, create an MQTT p
 ## Troubleshooting
 
 - No devices: check MQTT Engine server connectivity, subscription ACLs, exact group/node IDs, and whether NBIRTH/DBIRTH arrive.
+- One PLC missing: LGB is not connected to it; check its state in LGB's PLC Status page.
 - Device but no metrics: verify the Sparkplug B namespace is enabled and DBIRTH decodes; do not apply a JSON payload transform.
 - Certificate failure: provision the correct CA and DNS name/SAN; do not work around it by disabling certificate validation.
 - DDATA without a birth: inspect broker retention/session policy and ensure births are delivered before data after reconnect.

@@ -40,7 +40,10 @@ jobs:
         # frontend/dist/.gitkeep is committed so the embed.go directive
         # compiles without requiring the full SPA bundle. Runtime SPA mount
         # is gated on the presence of index.html (see internal/server/spa.go).
-        run: go vet ./...
+        # The second pass covers the tests behind build tags.
+        run: |
+          go vet ./...
+          go vet -tags "integration e2e" ./...
       - name: go test
         if: steps.gocheck.outputs.has_go == 'true'
         run: go test ./... -race -count=1
@@ -59,6 +62,31 @@ jobs:
         with:
           version: v2.12.2
           args: --config=.golangci.yml
+
+  integration-test:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: start MQTT broker
+        # Not a `services:` container: those cannot override the command, and the
+        # image's default config only accepts connections from inside it.
+        run: |
+          docker run -d --name mosquitto -p 127.0.0.1:1883:1883 \
+            eclipse-mosquitto:2.0 mosquitto -c /mosquitto-no-auth.conf
+      - name: integration tests
+        run: make test-integration
+      - name: end-to-end tests
+        if: ${{ !cancelled() }}
+        run: make test-e2e
+      - name: broker log
+        if: failure()
+        run: docker logs mosquitto
 
   frontend-build:
     name: Frontend build

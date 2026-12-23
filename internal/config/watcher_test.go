@@ -86,8 +86,6 @@ func TestWatcherDebounceCoalescesFiveWrites(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "lgb.yaml")
 
-	base := "gateway:\n  id: \"v%d\"\n  logLevel: \"info\"\n  logFormat: \"text\"\nserver:\n  httpAddr: \":8080\"\nauth:\n  sessionTTL: \"8h\"\nhistorian:\n  retentionDays: 90\n"
-
 	if err := os.WriteFile(cfgPath, []byte("gateway:\n  id: \"init\"\n  logLevel: \"info\"\n  logFormat: \"text\"\nserver:\n  httpAddr: \":8080\"\nauth:\n  sessionTTL: \"8h\"\nhistorian:\n  retentionDays: 90\n"), 0600); err != nil {
 		t.Fatalf("writing initial config: %v", err)
 	}
@@ -108,10 +106,7 @@ func TestWatcherDebounceCoalescesFiveWrites(t *testing.T) {
 
 	// Write 5 times in under 100 ms.
 	for i := 1; i <= 5; i++ {
-		content := []byte(base)
-		_ = i
-		_ = base
-		content = []byte("gateway:\n  id: \"v" + string(rune('0'+i)) + "\"\n  logLevel: \"info\"\n  logFormat: \"text\"\nserver:\n  httpAddr: \":8080\"\nauth:\n  sessionTTL: \"8h\"\nhistorian:\n  retentionDays: 90\n")
+		content := []byte("gateway:\n  id: \"v" + string(rune('0'+i)) + "\"\n  logLevel: \"info\"\n  logFormat: \"text\"\nserver:\n  httpAddr: \":8080\"\nauth:\n  sessionTTL: \"8h\"\nhistorian:\n  retentionDays: 90\n")
 		if err := os.WriteFile(cfgPath, content, 0600); err != nil {
 			t.Fatalf("write %d: %v", i, err)
 		}

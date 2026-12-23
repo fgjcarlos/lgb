@@ -47,6 +47,17 @@ For the Go backend, run:
 go test ./...
 ```
 
+If you touch the PLC driver, MQTT, Sparkplug B, the config watcher or the server
+startup, also run the tests that use real services. They need an MQTT broker:
+
+```bash
+docker run --rm -d --name lgb-test-mqtt -p 127.0.0.1:1883:1883 \
+  eclipse-mosquitto:2.0 mosquitto -c /mosquitto-no-auth.conf
+make test-integration
+make test-e2e
+docker stop lgb-test-mqtt
+```
+
 To build the local gateway binary (the SPA is embedded in it), build the UI
 first and then compile Go with Make:
 

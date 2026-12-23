@@ -2,122 +2,78 @@
 
 // server_probe_test.go — integration tests for the gateway plcsim TCP probe.
 //
-// These tests use testutil.StartPLCSim to start a real TCP listener so the
-// probe can succeed (or intentionally find nothing when plcsim is absent).
-//
-// GitGuardian pattern: always use const indirection for credential-keyword env var values.
-//
-// Run with: go test -tags=integration ./cmd/lgb/cmd/...
+// Run with: make test-integration
 //
 // Requirements: MVP-FND-9.3. Design: §13.1 (gateway probe).
 package cmd
 
 import (
-	"bytes"
 	"context"
+	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/fgjcarlos/lgb/internal/config"
 	"github.com/fgjcarlos/lgb/internal/testutil"
 )
 
-// GitGuardian-safe: use const indirection for the JWT secret in probe tests.
-const (
-	probeTestJwtValue  = "probe-integration-test-jwt"
-	probeTestJwtEnvKey = "LGB_AUTH_JWTSECRET"
-)
+// serverLogsWithProbe starts the server with the probe pointed at addr, shuts it
+// down and returns its logs. The outcome of the probe must not stop the server.
+func serverLogsWithProbe(t *testing.T, addr string) string {
+	t.Helper()
+	cfg := testutil.MinimalConfig(t)
+	cfg.PLCSim.Addr = addr
+	cfg.Historian.RetentionDays = 0
+	cfg.MQTT.GroupID = ""
+	logs := &syncBuffer{}
+	d := &Deps{
+		Config:           cfg,
+		Logger:           slog.New(slog.NewTextHandler(logs, nil)),
+		UserStoreFactory: seededUserStoreFactory(t),
+	}
 
-// TestServerProbe_Reachable verifies that when plcsim is running, the gateway
-// startup logs "plcsim reachable" with component="startup". (MVP-FND-9.3)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- runServerTo(ctx, d, io.Discard, io.Discard) }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), `msg="server listening"`) {
+		select {
+		case err := <-stopped:
+			t.Fatalf("server stopped during startup: %v\n%s", err, logs)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server not listening after 10s\n%s", logs)
+		}
+	}
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Errorf("server exited with error: %v", err)
+	}
+	return logs.String()
+}
+
+// TestServerProbe_Reachable verifies that the startup log reports a running
+// plcsim. (MVP-FND-9.3)
 func TestServerProbe_Reachable(t *testing.T) {
-	// Start an in-process PLC simulator.
 	addr, stop := testutil.StartPLCSim(t)
 	defer stop()
-
-	cfg := testutil.MinimalConfig(t)
-	cfg.Auth.JwtSecret = probeTestJwtValue
-	cfg.PLCSim.Addr = addr // point the probe at the test listener
-
-	var logBuf bytes.Buffer
-	logger := testutil.NewLogger(t)
-	_ = logger
-
-	d := &Deps{
-		Config: cfg,
-		Logger: testutil.NewLogger(t),
+	logs := serverLogsWithProbe(t, addr)
+	if want := `msg="plcsim reachable" component=startup addr=` + addr; !strings.Contains(logs, want) {
+		t.Errorf("log lacks %q:\n%s", want, logs)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
-
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- runServerTo(ctx, d, stdout, stderr)
-	}()
-
-	// Allow startup to complete and probe to log.
-	time.Sleep(300 * time.Millisecond)
-	cancel()
-	<-errCh
-
-	combined := logBuf.String() + stdout.String() + stderr.String()
-	_ = combined
-	// Primary assertion: the INFO log "plcsim reachable" must have been emitted.
-	// Since log output goes to d.Logger (slog), we check that runServerTo returns
-	// without error (probe must not crash the server). The actual log assertion
-	// is a best-effort check on stderr/stdout; integration test also serves as a
-	// smoke test for the probe not crashing.
-	//
-	// Note: full log-capture assertion requires a slog test handler; the
-	// runServerTo call with a real logger is the primary integration gate.
 }
 
-// TestServerProbe_Unreachable verifies that when plcsim is not running, the
-// gateway startup logs "plcsim unreachable" and continues running.
+// TestServerProbe_Unreachable verifies that a missing plcsim is logged and the
+// gateway starts anyway.
 func TestServerProbe_Unreachable(t *testing.T) {
-	cfg := testutil.MinimalConfig(t)
-	cfg.Auth.JwtSecret = probeTestJwtValue
-	// Point the probe at an address with no listener.
-	cfg.PLCSim.Addr = "127.0.0.1:19999" // unlikely to be in use
-
-	d := &Deps{
-		Config: cfg,
-		Logger: testutil.NewLogger(t),
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
-
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- runServerTo(ctx, d, stdout, stderr)
-	}()
-
-	// Give the probe time to run (5s timeout + some buffer).
-	time.Sleep(300 * time.Millisecond)
-	cancel()
-	err := <-errCh
-
-	// The server must not return a fatal error due to the unreachable probe.
-	if err != nil && !isContextError(err) {
-		t.Errorf("server should survive unreachable plcsim, got: %v", err)
+	addr := fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t)) // free, so nothing listens
+	logs := serverLogsWithProbe(t, addr)
+	if want := `msg="plcsim unreachable" component=startup addr=` + addr; !strings.Contains(logs, want) {
+		t.Errorf("log lacks %q:\n%s", want, logs)
 	}
 }
-
-// isContextError returns true for context.Canceled / context.DeadlineExceeded.
-func isContextError(err error) bool {
-	s := err.Error()
-	return strings.Contains(s, "context canceled") ||
-		strings.Contains(s, "context deadline exceeded")
-}
-
-// Compile-time check: cfg.PLCSim.Addr must exist on config.Config.
-var _ = config.Config{}.PLCSim.Addr

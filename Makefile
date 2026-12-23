@@ -1,4 +1,4 @@
-.PHONY: build test vet run clean build-all docker-up docker-down lint generate adr-index \
+.PHONY: build test test-integration test-e2e vet run clean build-all docker-up docker-down lint generate adr-index \
         frontend-install frontend-build build-with-ui
 
 BINARY_NAME ?= lgb
@@ -38,8 +38,25 @@ build-with-ui: frontend-install frontend-build
 test:
 	go test ./... -race -count=1
 
+# Packages holding tests with the integration build tag, found by the tag so a
+# new one is never left out.
+INTEGRATION_PKGS = $(sort $(dir $(shell grep -rl --include='*_test.go' '^//go:build integration' cmd internal)))
+
+## test-integration — run the tests that need real services: a CIP simulator
+## (in-process, needs ports 44818/tcp and 2222/udp free) and an MQTT broker that
+## accepts anonymous clients on 127.0.0.1:1883 (or LGB_TEST_MQTT_BROKER), e.g.:
+##   docker run --rm -p 127.0.0.1:1883:1883 eclipse-mosquitto:2.0 mosquitto -c /mosquitto-no-auth.conf
+## A missing service fails the run instead of skipping the test.
+test-integration:
+	LGB_TEST_REQUIRE_SERVICES=1 go test -tags integration -race -count=1 $(addprefix ./,$(INTEGRATION_PKGS))
+
+## test-e2e — build the binary and test it as a separate process.
+test-e2e: build
+	go test -tags e2e -count=1 ./cmd/lgb/e2e/
+
 vet:
 	go vet ./...
+	go vet -tags "integration e2e" ./...
 
 run:
 	go run ./cmd/lgb

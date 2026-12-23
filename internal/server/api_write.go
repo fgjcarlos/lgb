@@ -227,7 +227,7 @@ func (s *Server) declaredTagType(ctx context.Context, plcName, tag string) (typ 
 // MUST check for nil before wiring onto the EdgeNode.
 //
 // The closure maps deviceID → PLC name directly (deviceID IS the PLC name in
-// this system: see defaultSparkplugNodeFactory which sets DeviceID = p.Name).
+// this system: see sparkplug.DevicesFromConfig, which sets DeviceID = p.Name).
 // It calls Guard.AuthorizeDCMD (never AuthorizeHTTP, never aclStore.CanWrite).
 // The DCMD path has no actor: Username is always "".
 // (TWA-DCMD-3.2, TWA-AUDIT-4.1)

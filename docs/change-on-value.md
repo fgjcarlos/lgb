@@ -34,7 +34,7 @@ An update is always delivered when:
 - its quality changed (`good` ↔ `bad`);
 - a `Boolean` or `String` value changed, or the value type changed.
 
-Sparkplug resets its state on every birth (connect, reconnect, `Node Control/Rebirth`),
+Sparkplug resets its state on every birth (connect, reconnect, `Node Control/Rebirth`, PLC created, edited or deleted),
 so current values are re-sent as DDATA after NBIRTH/DBIRTH. A realtime client's
 state resets when it (re)subscribes.
 

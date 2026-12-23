@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/fgjcarlos/lgb/internal/config"
 	"github.com/fgjcarlos/lgb/internal/cov"
 	"github.com/fgjcarlos/lgb/internal/mqtt"
 	"github.com/fgjcarlos/lgb/internal/retry"
@@ -21,6 +23,23 @@ type DeviceConfig struct {
 	DeviceID string
 	Tags     []TagDef
 }
+
+// DevicesFromConfig maps each PLC to a Sparkplug device named after it.
+func DevicesFromConfig(plcs []config.PLC) []DeviceConfig {
+	devices := make([]DeviceConfig, 0, len(plcs))
+	for _, p := range plcs {
+		tags := make([]TagDef, 0, len(p.Tags))
+		for _, t := range p.Tags {
+			tags = append(tags, TagDef{Name: t.Name, SparkplugType: t.Type})
+		}
+		devices = append(devices, DeviceConfig{DeviceID: p.Name, Tags: tags})
+	}
+	return devices
+}
+
+// publishTimeout bounds each MQTT publish, so an unresponsive broker cannot
+// hold pubMu (and a PLC edit waiting for it) forever.
+const publishTimeout = 10 * time.Second
 
 // CommandHandler is invoked when a DCMD arrives with a tag write request.
 type CommandHandler func(deviceID, tag string, value any)
@@ -48,11 +67,15 @@ type EdgeNode struct {
 	groupID      string
 	nodeID       string
 	client       mqtt.Client
-	devices      []DeviceConfig
 	log          *slog.Logger
 	onCommand    atomic.Pointer[CommandHandler] // read by the MQTT goroutine in handleDCMD
 	started      atomic.Bool                    // true between Start and Stop; guards SetCommandHandler
 	retryOptions retry.Options
+
+	// pubMu keeps sequence numbers in publish order: births, deaths and DDATA
+	// are numbered and published under it. It also guards devices.
+	pubMu   sync.Mutex
+	devices []DeviceConfig
 
 	sm    StateMachine
 	seq   SeqTracker
@@ -132,11 +155,15 @@ func (e *EdgeNode) SetCommandHandler(h CommandHandler) {
 	e.onCommand.Store(&h)
 }
 
-// Start connects to the MQTT broker, publishes NBIRTH + DBIRTH for all
-// devices, subscribes to NCMD + DCMD (once), and transitions to ONLINE.
+// Start connects to the MQTT broker, subscribes to NCMD + DCMD, publishes
+// NBIRTH + DBIRTH for all devices and transitions to ONLINE. When the broker is
+// not reachable yet, Start still succeeds and the reconnect loop keeps trying.
 // ctx cancellation is forwarded to the reconnect loop — cancel it to stop
 // reconnect attempts before calling Stop (useful in tests).
 func (e *EdgeNode) Start(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("sparkplug: start: %w", err)
+	}
 	e.started.Store(true)
 	if e.onCommand.Load() == nil {
 		e.log.Warn("sparkplug: no DCMD command handler set; inbound DCMD writes will be dropped")
@@ -144,20 +171,11 @@ func (e *EdgeNode) Start(ctx context.Context) error {
 
 	e.done = make(chan struct{})
 	e.reconnectCh = make(chan struct{}, 1)
-
-	e.client.SetOnConnect(e.onConnect)
 	e.client.SetConnectionLost(e.onConnectionLost)
 
-	e.sm.Transition(EventConnectAttempt)
-	if err := e.client.Connect(ctx); err != nil {
-		e.sm.Transition(EventConnectFail)
-		e.started.Store(false)
-		return fmt.Errorf("sparkplug: start: %w", err)
-	}
-
-	// Subscribe to commands exactly once per connection session (R68-1).
-	if err := e.subscribeCommands(ctx); err != nil {
-		e.log.Warn("sparkplug: initial subscribe error", slog.String("err", err.Error()))
+	if err := e.establish(ctx, false); err != nil {
+		e.log.Warn("sparkplug: broker not available at startup, retrying in background", slog.String("err", err.Error()))
+		e.signalReconnect()
 	}
 
 	e.wg.Add(1)
@@ -175,47 +193,91 @@ func (e *EdgeNode) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop publishes DDEATHs → NDEATH → MQTT Disconnect in that order (R69-5).
-// Waits for the publisher and reconnect goroutines to exit.
+// Stop waits for the publisher and reconnect goroutines to exit, then
+// publishes DDEATHs → NDEATH → MQTT Disconnect in that order (R69-5). The
+// goroutines go first so that no birth or DDATA can follow the NDEATH.
 func (e *EdgeNode) Stop() error {
-	ctx := context.Background()
-
-	// DDEATHs first.
-	for _, dev := range e.devices {
-		seqVal := e.seq.Next()
-		data, err := BuildDDEATH(dev.DeviceID, seqVal)
-		if err != nil {
-			e.log.Warn("sparkplug: DDEATH encode error", slog.String("device", dev.DeviceID), slog.String("err", err.Error()))
-			continue
-		}
-		topic := deviceTopic(e.groupID, e.nodeID, dev.DeviceID, "DDEATH")
-		if err := e.client.Publish(ctx, topic, 1, false, data); err != nil {
-			e.log.Warn("sparkplug: DDEATH publish error", slog.String("device", dev.DeviceID), slog.String("err", err.Error()))
-		}
-	}
-
-	// NDEATH with current bdSeq (R69-5 — NOT 0; LWT carries 0 per R69-4).
-	ndeathData, err := BuildNDEATH(e.bdSeq.Load())
-	if err != nil {
-		e.log.Warn("sparkplug: NDEATH encode error", slog.String("err", err.Error()))
-	} else {
-		ndeathTopic := nodeTopic(e.groupID, e.nodeID, "NDEATH")
-		if err := e.client.Publish(ctx, ndeathTopic, 1, false, ndeathData); err != nil {
-			e.log.Warn("sparkplug: NDEATH publish error", slog.String("err", err.Error()))
-		}
-	}
-
-	e.sm.Transition(EventDisconnect)
-
-	// Signal goroutines to stop.
 	if e.done != nil {
 		close(e.done)
 		e.wg.Wait()
+		e.done = nil
 	}
+
+	e.pubMu.Lock()
+	if e.client.IsConnected() {
+		for _, dev := range e.devices {
+			e.publishDDEATH(dev.DeviceID)
+		}
+		// NDEATH with current bdSeq (R69-5 — NOT 0; LWT carries 0 per R69-4).
+		ndeathData, err := BuildNDEATH(e.bdSeq.Load())
+		if err == nil {
+			err = e.publish(context.Background(), nodeTopic(e.groupID, e.nodeID, "NDEATH"), 1, ndeathData)
+		}
+		if err != nil {
+			e.log.Warn("sparkplug: NDEATH error", slog.String("err", err.Error()))
+		}
+	}
+	e.sm.Transition(EventDisconnect)
+	e.pubMu.Unlock()
 
 	e.client.Disconnect(250)
 	e.started.Store(false)
 	return nil
+}
+
+// Reload replaces the device list with the PLCs in cfg; only cfg.PLCs is used.
+// While online, removed devices get a DDEATH and the node is born again with
+// the new list; otherwise the next connection publishes it. An unchanged list
+// is a no-op.
+func (e *EdgeNode) Reload(cfg *config.Config) {
+	devices := DevicesFromConfig(cfg.PLCs)
+
+	e.pubMu.Lock()
+	defer e.pubMu.Unlock()
+	if reflect.DeepEqual(devices, e.devices) {
+		return
+	}
+	old := e.devices
+	e.devices = devices
+	if e.sm.State() != Online {
+		return
+	}
+	for _, dev := range old {
+		if !e.hasDevice(dev.DeviceID) {
+			e.publishDDEATH(dev.DeviceID)
+		}
+	}
+	if err := e.publishBirths(context.Background()); err != nil {
+		e.log.Error("sparkplug: birth after reload failed", slog.String("err", err.Error()))
+	}
+}
+
+// hasDevice reports whether id is a current device. The caller holds pubMu.
+func (e *EdgeNode) hasDevice(id string) bool {
+	for _, dev := range e.devices {
+		if dev.DeviceID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// publish sends one message, bounded by publishTimeout.
+func (e *EdgeNode) publish(ctx context.Context, topic string, qos byte, data []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	return e.client.Publish(ctx, topic, qos, false, data)
+}
+
+// publishDDEATH announces that a device is gone. The caller holds pubMu.
+func (e *EdgeNode) publishDDEATH(deviceID string) {
+	data, err := BuildDDEATH(deviceID, e.seq.Next())
+	if err == nil {
+		err = e.publish(context.Background(), deviceTopic(e.groupID, e.nodeID, deviceID, "DDEATH"), 1, data)
+	}
+	if err != nil {
+		e.log.Warn("sparkplug: DDEATH error", slog.String("device", deviceID), slog.String("err", err.Error()))
+	}
 }
 
 // HandleTagUpdate sends a tag update to the publisher goroutine.
@@ -242,18 +304,39 @@ func (e *EdgeNode) HandleTagUpdate(u TagUpdate) {
 	})
 }
 
-// onConnect is called by the MQTT client on (re)connect. It publishes births.
-// Subscriptions are NOT set up here — they are managed separately to ensure
-// subscribe-once semantics (R68-1).
-func (e *EdgeNode) onConnect() {
-	e.publishBirths()
+// establish brings the node online: connect if needed, subscribe to commands,
+// then publish the births (subscribing first, so no rebirth request is missed).
+// It is the only path to ONLINE, for the first connection and for reconnects.
+func (e *EdgeNode) establish(ctx context.Context, resubscribe bool) error {
+	e.sm.Transition(EventConnectAttempt)
+	if !e.client.IsConnected() {
+		if err := e.client.Connect(ctx); err != nil {
+			e.sm.Transition(EventConnectFail)
+			return err
+		}
+	}
+
+	// Subscribe to commands exactly once per connection session (R68-1).
+	if resubscribe {
+		e.unsubscribeCommands(ctx)
+	}
+	if err := e.subscribeCommands(ctx); err != nil {
+		e.log.Warn("sparkplug: command subscribe error", slog.String("err", err.Error()))
+	}
+
+	e.pubMu.Lock()
+	defer e.pubMu.Unlock()
+	if err := e.publishBirths(ctx); err != nil {
+		e.sm.Transition(EventConnectFail)
+		return err
+	}
+	return nil
 }
 
 // publishBirths publishes NBIRTH + all DBIRTHs and transitions SM to Online.
-// Called on initial connect and on reconnect. Also called on NCMD rebirth.
-// bdSeq is incremented each time (R69-2, R69-3).
-func (e *EdgeNode) publishBirths() {
-	ctx := context.Background()
+// Called on every connection, on NCMD rebirth and on Reload; the caller holds
+// pubMu. bdSeq is incremented each time (R69-2, R69-3).
+func (e *EdgeNode) publishBirths(ctx context.Context) error {
 	bdSeqVal := e.bdSeq.Add(1)
 
 	var allTags []TagDef
@@ -262,28 +345,19 @@ func (e *EdgeNode) publishBirths() {
 	}
 	nbirthData, err := BuildNBIRTH(&e.seq, allTags, bdSeqVal)
 	if err != nil {
-		e.log.Error("sparkplug: NBIRTH encode error", slog.String("err", err.Error()))
-		e.sm.Transition(EventConnectFail)
-		return
+		return fmt.Errorf("sparkplug: NBIRTH encode: %w", err)
 	}
-	topic := nodeTopic(e.groupID, e.nodeID, "NBIRTH")
-	if err := e.client.Publish(ctx, topic, 1, false, nbirthData); err != nil {
-		e.log.Error("sparkplug: NBIRTH publish error", slog.String("err", err.Error()))
-		e.sm.Transition(EventConnectFail)
-		return
+	if err := e.publish(ctx, nodeTopic(e.groupID, e.nodeID, "NBIRTH"), 1, nbirthData); err != nil {
+		return fmt.Errorf("sparkplug: NBIRTH: %w", err)
 	}
 
 	for _, dev := range e.devices {
-		dbirthSeq := e.seq.Next()
-		tagValues := make(map[string]any)
-		dbirthData, err := BuildDBIRTH(dev.DeviceID, tagValues, dbirthSeq)
-		if err != nil {
-			e.log.Error("sparkplug: DBIRTH encode error", slog.String("device", dev.DeviceID), slog.String("err", err.Error()))
-			continue
+		dbirthData, err := BuildDBIRTH(dev.DeviceID, map[string]any{}, e.seq.Next())
+		if err == nil {
+			err = e.publish(ctx, deviceTopic(e.groupID, e.nodeID, dev.DeviceID, "DBIRTH"), 1, dbirthData)
 		}
-		dbirthTopic := deviceTopic(e.groupID, e.nodeID, dev.DeviceID, "DBIRTH")
-		if err := e.client.Publish(ctx, dbirthTopic, 1, false, dbirthData); err != nil {
-			e.log.Error("sparkplug: DBIRTH publish error", slog.String("device", dev.DeviceID), slog.String("err", err.Error()))
+		if err != nil {
+			e.log.Error("sparkplug: DBIRTH error", slog.String("device", dev.DeviceID), slog.String("err", err.Error()))
 		}
 	}
 
@@ -292,6 +366,7 @@ func (e *EdgeNode) publishBirths() {
 	// Reset after going Online: an update recorded as sent while the node was
 	// still offline (and then dropped by publishLoop) is forgotten here.
 	e.cov.Reset()
+	return nil
 }
 
 // subscribeCommands subscribes to NCMD and DCMD topics.
@@ -311,19 +386,12 @@ func (e *EdgeNode) subscribeCommands(ctx context.Context) error {
 	return nil
 }
 
-// resubscribeCommands unsubscribes then resubscribes — used on reconnect to
-// avoid handler accumulation when CleanSession=true drops prior subscriptions (R68-1).
-func (e *EdgeNode) resubscribeCommands(ctx context.Context) {
-	ncmdTopic := nodeTopic(e.groupID, e.nodeID, "NCMD")
-	dcmdTopic := fmt.Sprintf("spBv1.0/%s/DCMD/%s/+", e.groupID, e.nodeID)
-
-	// Unsubscribe-first is safe regardless of CleanSession setting.
-	_ = e.client.Unsubscribe(ctx, ncmdTopic)
-	_ = e.client.Unsubscribe(ctx, dcmdTopic)
-
-	if err := e.subscribeCommands(ctx); err != nil {
-		e.log.Warn("sparkplug: resubscribe error after reconnect", slog.String("err", err.Error()))
-	}
+// unsubscribeCommands drops the command subscriptions before subscribing again
+// on a reconnect, to avoid handler accumulation (R68-1). It is safe regardless
+// of the CleanSession setting.
+func (e *EdgeNode) unsubscribeCommands(ctx context.Context) {
+	_ = e.client.Unsubscribe(ctx, nodeTopic(e.groupID, e.nodeID, "NCMD"))
+	_ = e.client.Unsubscribe(ctx, fmt.Sprintf("spBv1.0/%s/DCMD/%s/+", e.groupID, e.nodeID))
 }
 
 // onConnectionLost is registered with the MQTT client (R69-1).
@@ -332,59 +400,56 @@ func (e *EdgeNode) onConnectionLost(err error) {
 	e.log.Warn("sparkplug: connection lost", slog.String("err", err.Error()))
 	e.sm.Transition(EventConnectionLost)
 
-	// Signal reconnect goroutine (non-blocking; buffered channel capacity=1).
+	e.signalReconnect()
+}
+
+// signalReconnect wakes the reconnect loop without blocking; one pending
+// signal is enough.
+func (e *EdgeNode) signalReconnect() {
 	select {
 	case e.reconnectCh <- struct{}{}:
 	default:
 	}
 }
 
-// reconnectLoop waits for connection-loss signals and attempts reconnect with
-// exponential backoff (mirroring internal/plc/manager.go reconnect pattern).
-// On success it resubscribes commands and republishes births (R69-2).
+// reconnectLoop waits for connection-loss signals and re-establishes the
+// session with exponential backoff (R69-2).
 // outerCtx is the context passed to Start; it controls retry cancellation.
 func (e *EdgeNode) reconnectLoop(outerCtx context.Context) {
+	// Either outerCtx or Stop aborts an attempt in progress.
+	ctx, cancel := context.WithCancel(outerCtx)
+	defer cancel()
+	done := e.done // Stop clears the field once this loop has returned
+	go func() {
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
 	for {
 		select {
-		case <-e.done:
-			return
-		case <-outerCtx.Done():
+		case <-ctx.Done():
 			return
 		case <-e.reconnectCh:
 		}
-
-		// Merge outerCtx and done so either can abort the retry.
-		ctx, cancel := context.WithCancel(outerCtx)
-
-		// Watch done in parallel so Stop() also aborts the retry.
-		go func() {
-			select {
-			case <-e.done:
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
+		if e.client.IsConnected() && e.sm.State() == Online {
+			continue // stale signal: a previous attempt already recovered
+		}
 
 		err := retry.Do(ctx, e.retryOptions, func(ctx context.Context) error {
-			return e.client.Connect(ctx)
+			err := e.establish(ctx, true)
+			if err != nil && ctx.Err() == nil {
+				e.log.Warn("sparkplug: connect attempt failed, retrying", slog.String("err", err.Error()))
+			}
+			return err
 		})
-
-		cancel()
-
 		if err != nil {
 			// Context cancelled (Stop or outer ctx) — exit.
 			return
 		}
-
-		// Reconnect succeeded: resubscribe then republish births.
-		e.resubscribeCommands(context.Background())
-		e.publishBirths()
-
-		// Drain extra reconnect signals that may have fired during retry.
-		select {
-		case <-e.reconnectCh:
-		default:
-		}
+		e.log.Info("sparkplug: online")
 	}
 }
 
@@ -399,7 +464,11 @@ func (e *EdgeNode) handleNCMD(_ string, payload []byte) {
 			if v, ok := m.Value.(*pb.Payload_Metric_BooleanValue); ok && v.BooleanValue {
 				e.log.Info("sparkplug: rebirth requested via NCMD")
 				// Rebirth: republish births only — do NOT resubscribe (R68-1).
-				e.publishBirths()
+				e.pubMu.Lock()
+				defer e.pubMu.Unlock()
+				if err := e.publishBirths(context.Background()); err != nil {
+					e.log.Error("sparkplug: rebirth failed", slog.String("err", err.Error()))
+				}
 				return
 			}
 		}
@@ -444,20 +513,26 @@ func (e *EdgeNode) publishLoop() {
 		case <-e.done:
 			return
 		case u := <-e.updates:
-			if e.sm.State() != Online {
-				continue
-			}
-			seqVal := e.seq.Next()
-			data, err := BuildDDATA([]TagUpdate{u}, seqVal)
-			if err != nil {
-				e.log.Warn("sparkplug: DDATA encode error", slog.String("tag", u.Tag), slog.String("err", err.Error()))
-				continue
-			}
-			topic := deviceTopic(e.groupID, e.nodeID, u.PLCName, "DDATA")
-			if err := e.client.Publish(context.Background(), topic, 0, false, data); err != nil {
-				e.log.Warn("sparkplug: DDATA publish error", slog.String("tag", u.Tag), slog.String("err", err.Error()))
-			}
+			e.publishUpdate(u)
 		}
+	}
+}
+
+// publishUpdate sends one DDATA. Updates of a device that has no DBIRTH (its
+// PLC was just removed) are dropped, as Sparkplug requires.
+func (e *EdgeNode) publishUpdate(u TagUpdate) {
+	e.pubMu.Lock()
+	defer e.pubMu.Unlock()
+	if e.sm.State() != Online || !e.hasDevice(u.PLCName) {
+		return
+	}
+	data, err := BuildDDATA([]TagUpdate{u}, e.seq.Next())
+	if err != nil {
+		e.log.Warn("sparkplug: DDATA encode error", slog.String("tag", u.Tag), slog.String("err", err.Error()))
+		return
+	}
+	if err := e.publish(context.Background(), deviceTopic(e.groupID, e.nodeID, u.PLCName, "DDATA"), 0, data); err != nil {
+		e.log.Warn("sparkplug: DDATA publish error", slog.String("tag", u.Tag), slog.String("err", err.Error()))
 	}
 }
 

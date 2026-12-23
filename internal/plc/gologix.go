@@ -31,15 +31,16 @@ type gologixClient interface {
 // gologixDriver is the concrete PLC adapter wrapping a single *gologix.Client.
 // It implements [Driver] and is created via [NewDriver].
 //
-// Thread safety: Driver methods must not be called concurrently. The gologix
-// client serializes all CIP I/O through its internal mutex; the driver adds
-// an atomic.Bool for the connected state that is safe for concurrent reads.
+// Thread safety: all methods are safe for concurrent use. The scan loop reads
+// while the HTTP, DCMD and OPC UA surfaces write, and gologix builds each
+// request outside its own mutex, so ioMu serializes every client call.
 type gologixDriver struct {
 	client    gologixClient
 	cfg       config.PLC
 	opts      options
 	connected atomic.Bool
 	mu        sync.Mutex // serializes Connect/Close calls
+	ioMu      sync.Mutex // serializes client calls; lock order: mu → ioMu
 }
 
 // NewDriver constructs a gologixDriver for the given PLC configuration.
@@ -126,19 +127,27 @@ func (d *gologixDriver) Connect(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	err := retry.Do(ctx, retry.Options{
-		Initial:     d.opts.RetryInitial,
-		Max:         d.opts.RetryMax,
-		MaxAttempts: d.opts.MaxAttempts,
-	}, func(ctx context.Context) error {
+	attempt := func(ctx context.Context) error {
 		// Respect context cancellation between attempts.
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		d.ioMu.Lock()
+		defer d.ioMu.Unlock()
 		return d.client.Connect()
-	})
+	}
+	var err error
+	if d.opts.MaxAttempts == 1 {
+		// The caller owns the retry loop: return the plain connection error,
+		// not one that says the attempts are exhausted.
+		err = attempt(ctx)
+	} else {
+		err = retry.Do(ctx, retry.Options{
+			Initial:     d.opts.RetryInitial,
+			Max:         d.opts.RetryMax,
+			MaxAttempts: d.opts.MaxAttempts,
+		}, attempt)
+	}
 	if err != nil {
 		d.connected.Store(false)
 		return err
@@ -159,7 +168,9 @@ func (d *gologixDriver) Close() error {
 		return nil
 	}
 
+	d.ioMu.Lock()
 	err := d.client.Disconnect()
+	d.ioMu.Unlock()
 	d.connected.Store(false)
 	if err != nil {
 		// Log but do not surface the error — the connection is closed regardless.
@@ -168,6 +179,19 @@ func (d *gologixDriver) Close() error {
 		return nil
 	}
 	return nil
+}
+
+// do runs one client operation under ioMu. gologix drops the session by itself
+// on a transport error, so a failed operation re-reads the client's state:
+// otherwise Connected would stay true and the scan loop would never reconnect.
+func (d *gologixDriver) do(op func() error) error {
+	d.ioMu.Lock()
+	defer d.ioMu.Unlock()
+	err := op()
+	if err != nil && !d.client.Connected() {
+		d.connected.Store(false)
+	}
+	return err
 }
 
 // ReadTag reads a single tag value from the PLC into dest.
@@ -185,7 +209,7 @@ func (d *gologixDriver) ReadTag(tag string, dest any) error {
 		}
 	}
 
-	err := d.client.Read(tag, dest)
+	err := d.do(func() error { return d.client.Read(tag, dest) })
 	if err != nil {
 		return translateError(err, "read", tag)
 	}
@@ -194,7 +218,7 @@ func (d *gologixDriver) ReadTag(tag string, dest any) error {
 
 // WriteTag writes val to the named PLC tag.
 func (d *gologixDriver) WriteTag(tag string, val any) error {
-	err := d.client.Write(tag, val)
+	err := d.do(func() error { return d.client.Write(tag, val) })
 	if err != nil {
 		return translateError(err, "write", tag)
 	}
@@ -238,7 +262,11 @@ func (d *gologixDriver) ReadMulti(tags []string, dests []any) ([]error, error) {
 	for k := range elements {
 		elements[k] = 1
 	}
-	vals, err := d.client.ReadList(names, types, elements)
+	var vals []any
+	err := d.do(func() (err error) {
+		vals, err = d.client.ReadList(names, types, elements)
+		return err
+	})
 	if err != nil {
 		err = translateError(err, "read", fmt.Sprintf("%d batched tags", len(idx)))
 		transport := errors.Is(err, ErrPLCConnect) || errors.Is(err, ErrPLCTimeout)

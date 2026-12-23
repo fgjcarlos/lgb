@@ -83,6 +83,12 @@ type OPCUAReloader interface {
 	Reload(cfg *config.Config)
 }
 
+// SparkplugReloader is optionally implemented by a SparkplugNode whose device
+// list follows PLC changes: only cfg.PLCs is used.
+type SparkplugReloader interface {
+	Reload(cfg *config.Config)
+}
+
 // Server is the LGB HTTP server stub.
 type Server struct {
 	cfg        *config.Config
@@ -115,6 +121,10 @@ type Server struct {
 	tlsConfig *tls.Config
 
 	bkpStatus backupStatus // mutex-guarded backup status cell
+
+	// reloadMu makes list-from-store + reload atomic, so two concurrent PLC
+	// edits cannot leave the older list running.
+	reloadMu sync.Mutex
 
 	mu   sync.Mutex
 	addr string // resolved bound address (host:port)

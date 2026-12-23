@@ -456,6 +456,45 @@ func TestServerCmd_WithGroupID_CreatesSparkplugNode(t *testing.T) {
 	}
 }
 
+// TestServerCmd_SparkplugNodeGetsStorePLCs: the PLC store, not the YAML, is the
+// source of the Sparkplug devices.
+func TestServerCmd_SparkplugNodeGetsStorePLCs(t *testing.T) {
+	cfg := testutil.MinimalConfig(t)
+	cfg.Auth.JwtSecret = fixtureJwtValue
+	cfg.Historian.RetentionDays = 0
+	cfg.MQTT.BrokerURL = "tcp://localhost:1883"
+	cfg.MQTT.GroupID = "plant-a"
+	cfg.MQTT.EdgeNodeID = "lgb-1"
+	cfg.PLCs = []config.PLC{{Name: "from-yaml", Address: "10.0.0.1"}}
+
+	var got []string
+	d := &Deps{
+		Config:           cfg,
+		UserStoreFactory: seededUserStoreFactory(t),
+		PLCStoreFactory: func(ctx context.Context, path string) (*plcstore.Store, error) {
+			store, err := plcstore.Open(ctx, path)
+			if err != nil {
+				return nil, err
+			}
+			return store, store.Create(ctx, config.PLC{Name: "from-ui", Address: "10.0.0.2"})
+		},
+		SparkplugNodeFactory: func(c *config.Config) server.SparkplugNode {
+			for _, p := range c.PLCs {
+				got = append(got, p.Name)
+			}
+			return &mockCmdSparkplugNode{}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = runServerTo(ctx, d, &bytes.Buffer{}, &bytes.Buffer{})
+
+	if len(got) != 1 || got[0] != "from-ui" {
+		t.Errorf("Sparkplug node created with PLCs %v; want [from-ui]", got)
+	}
+}
+
 func TestServerCmd_WithHistorian_CreatesStoreAndWriter(t *testing.T) {
 	cfg := testutil.MinimalConfig(t)
 	cfg.Auth.JwtSecret = fixtureJwtValue

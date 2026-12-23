@@ -38,7 +38,11 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 	})
 
 	if err := en.Start(ctx); err != nil {
-		t.Skipf("mosquitto not reachable: %v", err)
+		t.Fatalf("Start: %v", err)
+	}
+	if !en.Connected() { // Start retries in background when the broker is down
+		_ = en.Stop()
+		t.Skip("mosquitto not reachable")
 	}
 
 	if en.State() != sparkplug.Online {

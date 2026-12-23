@@ -133,20 +133,6 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 		return check.Name() == "http-port-available"
 	})
 
-	// Create the Sparkplug Edge Node when MQTT + GroupID are configured.
-	var spNode server.SparkplugNode
-	if cfg.MQTT.GroupID != "" {
-		factory := d.SparkplugNodeFactory
-		if factory == nil {
-			factory = defaultSparkplugNodeFactory
-		}
-		spNode = factory(cfg)
-		logger.Info("sparkplug edge node created",
-			slog.String("component", "sparkplug"),
-			slog.String("group", cfg.MQTT.GroupID),
-			slog.String("node", cfg.MQTT.EdgeNodeID))
-	}
-
 	// Create the Historian Store + Writer when retentionDays > 0.
 	var histStore *historian.Store
 	var histWriter *historian.Writer
@@ -162,21 +148,11 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 			return fmt.Errorf("server: open historian: %w", storeErr)
 		}
 		defer histStore.Close()
-		histWriter = historian.NewWriter(histStore, historian.WriterOptions{})
+		histWriter = historian.NewWriter(histStore, historian.WriterOptions{Log: logger})
 		logger.Info("historian created",
 			slog.String("component", "historian"),
 			slog.String("db", dbPath),
 			slog.Int("retention_days", cfg.Historian.RetentionDays))
-	}
-
-	// Build the fan-out TagCallback that feeds both historian and sparkplug.
-	var tagCb plc.TagCallback
-	if histWriter != nil || spNode != nil {
-		var spHandler func(sparkplug.TagUpdate)
-		if h, ok := spNode.(interface{ HandleTagUpdate(sparkplug.TagUpdate) }); ok {
-			spHandler = h.HandleTagUpdate
-		}
-		tagCb = buildTagCallback(ctx, histWriter, cfg.ChangeOnValue.Historian, config.HeartbeatInterval(cfg.ChangeOnValue.HistorianHeartbeat), spHandler, logger)
 	}
 
 	// Open the PLC store (plcs.db). Seeds from YAML on first boot; store wins thereafter.
@@ -244,6 +220,31 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	// Build a live config that carries store PLCs (cfg remains the frozen YAML view).
 	liveCfg := *cfg
 	liveCfg.PLCs = storePLCs
+
+	// Create the Sparkplug Edge Node when MQTT + GroupID are configured. It gets
+	// liveCfg, not the frozen YAML cfg, so PLCs managed in the UI are born too.
+	var spNode server.SparkplugNode
+	if cfg.MQTT.GroupID != "" {
+		nodeFactory := d.SparkplugNodeFactory
+		if nodeFactory == nil {
+			nodeFactory = defaultSparkplugNodeFactory
+		}
+		spNode = nodeFactory(&liveCfg)
+		logger.Info("sparkplug edge node created",
+			slog.String("component", "sparkplug"),
+			slog.String("group", cfg.MQTT.GroupID),
+			slog.String("node", cfg.MQTT.EdgeNodeID))
+	}
+
+	// Build the fan-out TagCallback that feeds both historian and sparkplug.
+	var tagCb plc.TagCallback
+	if histWriter != nil || spNode != nil {
+		var spHandler func(sparkplug.TagUpdate)
+		if h, ok := spNode.(interface{ HandleTagUpdate(sparkplug.TagUpdate) }); ok {
+			spHandler = h.HandleTagUpdate
+		}
+		tagCb = buildTagCallback(ctx, histWriter, cfg.ChangeOnValue.Historian, config.HeartbeatInterval(cfg.ChangeOnValue.HistorianHeartbeat), spHandler, logger)
+	}
 
 	// Always construct the PLC Manager — even when the store has zero PLCs.
 	// An empty manager is cheap (no goroutines); this eliminates nil branches in
@@ -344,6 +345,7 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	// Create OPC UA server when enabled and PLCs are configured.
 	// The PLC reload paths find Reload through a type assertion: keep it compiled.
 	var _ server.OPCUAReloader = (*opcua.Server)(nil)
+	var _ server.SparkplugReloader = (*sparkplug.EdgeNode)(nil)
 	var opcuaSrv server.OPCUAServer
 	if cfg.OPCUA.Enabled && plcMgr != nil {
 		if tagSrc, ok := plcMgr.(opcua.TagSource); ok {
@@ -513,20 +515,11 @@ func defaultSparkplugNodeFactory(cfg *config.Config) server.SparkplugNode {
 	mqttOpts.WillRetain = false
 	mqttClient := mqtt.NewClient(mqttOpts)
 
-	var devices []sparkplug.DeviceConfig
-	for _, p := range cfg.PLCs {
-		var tags []sparkplug.TagDef
-		for _, t := range p.Tags {
-			tags = append(tags, sparkplug.TagDef{Name: t.Name, SparkplugType: t.Type})
-		}
-		devices = append(devices, sparkplug.DeviceConfig{DeviceID: p.Name, Tags: tags})
-	}
-
 	return sparkplug.NewEdgeNode(sparkplug.EdgeNodeConfig{
 		GroupID: cfg.MQTT.GroupID,
 		NodeID:  cfg.MQTT.EdgeNodeID,
 		Client:  mqttClient,
-		Devices: devices,
+		Devices: sparkplug.DevicesFromConfig(cfg.PLCs),
 		Log:     slog.Default(),
 		// #60: DDATA only on change, per tag deadband; reset on every birth.
 		ChangeOnValue:          cfg.ChangeOnValue.Sparkplug,

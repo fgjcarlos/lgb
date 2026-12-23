@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -119,22 +120,33 @@ func actorFromContext(r *http.Request) string {
 }
 
 // reloadPLCsFromStore lists PLCs from the store, builds a *config.Config with
-// those PLCs, and reloads the PLC manager and the OPC UA address space with it.
+// those PLCs, and reloads the Sparkplug devices, the PLC manager and the OPC UA
+// address space with it. Sparkplug goes first: a new device must be born before
+// its worker produces data.
 // A reload error is logged WARN but does NOT fail the HTTP response — the store
-// write has already committed.
+// write has already committed. For the same reason the reload ignores the
+// request's cancellation: a client that hangs up must not leave it half done.
 func (s *Server) reloadPLCsFromStore(r *http.Request) {
+	sparkplug, _ := s.spNode.(SparkplugReloader)
 	opcua, _ := s.opcuaSrv.(OPCUAReloader)
-	if s.plcMgr == nil && opcua == nil {
+	if s.plcMgr == nil && opcua == nil && sparkplug == nil {
 		return
 	}
-	plcs, err := s.plcStore.List(r.Context())
+	ctx := context.WithoutCancel(r.Context())
+
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	plcs, err := s.plcStore.List(ctx)
 	if err != nil {
 		s.log.Warn("plc store list failed during reload", "err", err)
 		return
 	}
 	cfg := &config.Config{PLCs: plcs}
+	if sparkplug != nil {
+		sparkplug.Reload(cfg)
+	}
 	if s.plcMgr != nil {
-		if err := s.plcMgr.Reload(r.Context(), cfg); err != nil {
+		if err := s.plcMgr.Reload(ctx, cfg); err != nil {
 			s.log.Warn("plc manager reload error", "component", "api-plcs", "err", err)
 		}
 	}

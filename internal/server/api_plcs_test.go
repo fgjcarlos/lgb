@@ -263,7 +263,7 @@ func TestHandleCreatePLC_Admin201(t *testing.T) {
 	defer stop()
 
 	tok, _ := tokens.Issue(1, "admin", auth.RoleAdmin)
-	body := `{"name":"line1","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","keep_alive":false,"path":"","tags":[]}`
+	body := `{"name":"line1","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","path":"","tags":[]}`
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/plcs", body, tok)
 	defer resp.Body.Close()
 
@@ -354,7 +354,7 @@ func TestHandleUpdatePLC_Admin200(t *testing.T) {
 	_ = store.Create(ctx, config.PLC{Name: "line1", Address: "10.0.0.1:44818", ScanRate: "1s", SocketTimeout: "5s"})
 
 	tok, _ := tokens.Issue(1, "admin", auth.RoleAdmin)
-	body := `{"name":"line1","address":"10.0.0.9:44818","slot":0,"socket_timeout":"5s","scan_rate":"2s","keep_alive":false,"path":"","tags":[]}`
+	body := `{"name":"line1","address":"10.0.0.9:44818","slot":0,"socket_timeout":"5s","scan_rate":"2s","path":"","tags":[]}`
 	resp := doRequest(t, http.MethodPut, baseURL+"/api/plcs/line1", body, tok)
 	defer resp.Body.Close()
 
@@ -518,7 +518,7 @@ func TestHandleCreatePLC_ResponseBody(t *testing.T) {
 	defer stop()
 
 	tok, _ := tokens.Issue(1, "admin", auth.RoleAdmin)
-	body := `{"name":"line1","address":"10.0.0.1:44818","slot":2,"socket_timeout":"5s","scan_rate":"1s","keep_alive":true,"path":"/device","tags":[{"name":"Temp","type":"Float","writable":false}]}`
+	body := `{"name":"line1","address":"10.0.0.1:44818","slot":2,"socket_timeout":"5s","scan_rate":"1s","path":"/device","tags":[{"name":"Temp","type":"Float","writable":false}]}`
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/plcs", body, tok)
 	defer resp.Body.Close()
 
@@ -584,7 +584,7 @@ func TestHandleCreatePLC_AuditsCreate(t *testing.T) {
 	defer stop()
 
 	tok, _ := tokens.Issue(1, "alice", auth.RoleAdmin)
-	body := `{"name":"line1","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","keep_alive":false,"path":"","tags":[]}`
+	body := `{"name":"line1","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","path":"","tags":[]}`
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/plcs", body, tok)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
@@ -613,7 +613,7 @@ func TestHandleDeletePLC_AuditsDelete(t *testing.T) {
 	defer stop()
 
 	tok, _ := tokens.Issue(1, "alice", auth.RoleAdmin)
-	body := `{"name":"line1","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","keep_alive":false,"path":"","tags":[]}`
+	body := `{"name":"line1","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","path":"","tags":[]}`
 	doRequest(t, http.MethodPost, baseURL+"/api/plcs", body, tok).Body.Close()
 
 	resp := doRequest(t, http.MethodDelete, baseURL+"/api/plcs/line1", "", tok)
@@ -643,7 +643,7 @@ func TestHandleCreatePLC_ValidationFail_NoAudit(t *testing.T) {
 
 	tok, _ := tokens.Issue(1, "alice", auth.RoleAdmin)
 	// Empty address → ValidatePLC rejects with 400 before any store write.
-	body := `{"name":"bad","address":"","slot":0,"socket_timeout":"5s","scan_rate":"1s","keep_alive":false,"path":"","tags":[]}`
+	body := `{"name":"bad","address":"","slot":0,"socket_timeout":"5s","scan_rate":"1s","path":"","tags":[]}`
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/plcs", body, tok)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
@@ -667,7 +667,7 @@ func TestHandleCreatePLC_DcmdEnabledPersists(t *testing.T) {
 	defer stop()
 
 	tok, _ := tokens.Issue(1, "admin", auth.RoleAdmin)
-	body := `{"name":"plc-dcmd","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","keep_alive":false,"path":"","tags":[{"name":"Feed.Rate","type":"Float","writable":true,"dcmd_enabled":true}]}`
+	body := `{"name":"plc-dcmd","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","path":"","tags":[{"name":"Feed.Rate","type":"Float","writable":true,"dcmd_enabled":true}]}`
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/plcs", body, tok)
 	defer resp.Body.Close()
 
@@ -744,7 +744,7 @@ func TestHandleCreatePLC_OpcuaWriteEnabledPersists(t *testing.T) {
 	defer stop()
 
 	tok, _ := tokens.Issue(1, "admin", auth.RoleAdmin)
-	body := `{"name":"plc-opcua","address":"10.0.0.3:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","keep_alive":false,"path":"","tags":[{"name":"Feed.Rate","type":"Float","writable":true,"opcua_write_enabled":true}]}`
+	body := `{"name":"plc-opcua","address":"10.0.0.3:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","path":"","tags":[{"name":"Feed.Rate","type":"Float","writable":true,"opcua_write_enabled":true}]}`
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/plcs", body, tok)
 	defer resp.Body.Close()
 
@@ -872,7 +872,7 @@ func TestPLCCRUD_ReloadsOPCUAAddressSpace(t *testing.T) {
 	defer stop()
 	tok, _ := tokens.Issue(1, "admin", auth.RoleAdmin)
 
-	body := `{"name":"line1","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","keep_alive":false,"path":"","tags":[]}`
+	body := `{"name":"line1","address":"10.0.0.1:44818","slot":0,"socket_timeout":"5s","scan_rate":"1s","path":"","tags":[]}`
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/plcs", body, tok)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {

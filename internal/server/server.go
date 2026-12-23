@@ -1,7 +1,7 @@
 // Package server provides the HTTP server of the LGB gateway: REST API,
 // realtime WebSocket and web UI.
 //
-// It also mounts /health, /readyz and an empty /metrics. Graceful shutdown
+// It also mounts /health, /readyz and /metrics. Graceful shutdown
 // is handled via httpx.Shutdown with a configurable deadline.
 // Signal handling lives in cmd/lgb/cmd/server.go — this package is test-friendly.
 //
@@ -101,6 +101,7 @@ type SparkplugReloader interface {
 
 // Server is the LGB HTTP server.
 type Server struct {
+	startedAt  time.Time
 	cfg        *config.Config
 	log        *slog.Logger
 	checks     []doctor.Check
@@ -198,6 +199,7 @@ func New(cfg *config.Config, log *slog.Logger, checks []doctor.Check, opts Opts)
 	}
 
 	return &Server{
+		startedAt:  time.Now(),
 		cfg:        cfg,
 		log:        log,
 		checks:     allChecks,
@@ -314,12 +316,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// /health — always 200 {"status":"ok"}
 	mux.Handle("/health", health.Handler())
 
-	// /metrics — stub 200 with empty Prometheus text exposition
-	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, "# empty\n")
-	})
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
 
 	// /readyz — returns 200 once the server is bound (we're already bound here).
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {

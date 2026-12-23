@@ -48,7 +48,7 @@ func TestFilterOffer(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := cov.NewFilter()
+			f := cov.NewHeartbeatFilter(0)
 			if !f.Offer(tc.first, always) {
 				t.Fatal("first value must always be delivered")
 			}
@@ -63,7 +63,7 @@ func TestFilterOffer(t *testing.T) {
 // accumulates until it crosses the deadband.
 func TestFilterComparesAgainstLastDelivered(t *testing.T) {
 	db := cov.Deadband{Absolute: 1}
-	f := cov.NewFilter()
+	f := cov.NewHeartbeatFilter(0)
 	f.Offer(sample(10.0, "good", db), always)
 	for _, v := range []float64{10.4, 10.8} {
 		if f.Offer(sample(v, "good", db), always) {
@@ -76,7 +76,7 @@ func TestFilterComparesAgainstLastDelivered(t *testing.T) {
 }
 
 func TestFilterFailedDeliveryDoesNotAdvance(t *testing.T) {
-	f := cov.NewFilter()
+	f := cov.NewHeartbeatFilter(0)
 	f.Offer(sample(1.0, "good", cov.Deadband{}), always)
 	calls := 0
 	if f.Offer(sample(2.0, "good", cov.Deadband{}), func() bool { calls++; return false }) {
@@ -91,7 +91,7 @@ func TestFilterFailedDeliveryDoesNotAdvance(t *testing.T) {
 }
 
 func TestFilterSuppressedDoesNotCallDeliver(t *testing.T) {
-	f := cov.NewFilter()
+	f := cov.NewHeartbeatFilter(0)
 	f.Offer(sample(1.0, "good", cov.Deadband{}), always)
 	f.Offer(sample(1.0, "good", cov.Deadband{}), func() bool {
 		t.Fatal("deliver must not be called for a suppressed value")
@@ -100,7 +100,7 @@ func TestFilterSuppressedDoesNotCallDeliver(t *testing.T) {
 }
 
 func TestFilterKeysAreIndependent(t *testing.T) {
-	f := cov.NewFilter()
+	f := cov.NewHeartbeatFilter(0)
 	f.Offer(cov.Sample{Key: "a", Value: 1, Quality: "good"}, always)
 	if !f.Offer(cov.Sample{Key: "b", Value: 1, Quality: "good"}, always) {
 		t.Fatal("first value of another key must be delivered")
@@ -108,7 +108,7 @@ func TestFilterKeysAreIndependent(t *testing.T) {
 }
 
 func TestFilterReset(t *testing.T) {
-	f := cov.NewFilter()
+	f := cov.NewHeartbeatFilter(0)
 	f.Offer(sample(1.0, "good", cov.Deadband{}), always)
 	f.Reset()
 	if !f.Offer(sample(1.0, "good", cov.Deadband{}), always) {
@@ -132,7 +132,7 @@ func TestDisabledFilterDeliversEverything(t *testing.T) {
 // Two consumers fed the same sequence keep independent state: one dropping
 // deliveries does not change what the other receives.
 func TestFiltersArePerConsumer(t *testing.T) {
-	fast, slow := cov.NewFilter(), cov.NewFilter()
+	fast, slow := cov.NewHeartbeatFilter(0), cov.NewHeartbeatFilter(0)
 	var fastGot, slowGot []any
 	seq := []float64{1, 1, 2, 2, 3}
 	for i, v := range seq {
@@ -156,7 +156,7 @@ func TestFiltersArePerConsumer(t *testing.T) {
 }
 
 func TestFilterConcurrentUse(t *testing.T) {
-	f := cov.NewFilter()
+	f := cov.NewHeartbeatFilter(0)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)

@@ -29,7 +29,6 @@ func TestMQTTOptions_MapsSecurityFields(t *testing.T) {
 		TLSCertFile:           "/etc/lgb/client.pem",
 		TLSKeyFile:            "/etc/lgb/client.key",
 		TLSInsecureSkipVerify: true,
-		QoS:                   1,
 		CleanSession:          true,
 	}
 	var buf bytes.Buffer
@@ -44,8 +43,8 @@ func TestMQTTOptions_MapsSecurityFields(t *testing.T) {
 			t.Errorf("mqttOptions did not map %s", name)
 		}
 	}
-	if got.QoS != 1 || got.KeepAlive != 10*time.Second {
-		t.Errorf("QoS/KeepAlive = %d/%v; want 1/10s", got.QoS, got.KeepAlive)
+	if got.KeepAlive != 10*time.Second {
+		t.Errorf("KeepAlive = %v; want 10s", got.KeepAlive)
 	}
 	out := buf.String()
 	if strings.Contains(out, "cleartext") {

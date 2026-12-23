@@ -259,7 +259,6 @@ export interface PLCRow {
   slot: number;
   socket_timeout: string;
   scan_rate: string;
-  keep_alive: boolean;
   path: string;
   tags: PLCTag[];
   retention_days: number; // historian retention default for its tags; 0 = inherit the global (#85)

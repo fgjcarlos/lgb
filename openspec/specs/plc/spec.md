@@ -309,9 +309,9 @@ Scan rate precision: the loop MUST use `time.Ticker` (not `time.Sleep`) to maint
 
 ### [PLC-DRV-2.3] Hot-reload — field-level drain-and-swap
 
-When the gateway receives a config reload event (via `internal/config.Watch`) OR when the store mutation path calls `Reload` directly, the `Manager` MUST:
+When the store mutation path calls `Reload`, the `Manager` MUST:
 
-1. Detect which PLCs were added, removed, or changed, comparing the full `config.PLC` (name, address, slot, socketTimeout, scanRate, keepAlive, path, AND all tags) via `reflect.DeepEqual`.
+1. Detect which PLCs were added, removed, or changed, comparing the full `config.PLC` (name, address, slot, socketTimeout, scanRate, path, AND all tags) via `reflect.DeepEqual`.
 2. For removed or changed PLCs: call `Disconnect` on the old driver, signal the goroutine to stop via context cancellation, and wait for it to exit (`WaitGroup`).
 3. For added or changed PLCs: create a new driver and start a new goroutine. A changed PLC is treated as remove-then-add, so its worker is fully drained before a fresh worker with the new config starts.
 4. PLCs whose full config is identical MUST NOT be restarted.

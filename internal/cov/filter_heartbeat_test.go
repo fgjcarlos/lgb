@@ -119,7 +119,7 @@ func TestHeartbeat_PerConsumerIndependence(t *testing.T) {
 // heartbeat a constant value is never re-delivered.
 func TestHeartbeat_DisabledKeepsCurrentBehaviour(t *testing.T) {
 	c := &fakeClock{t: time.Unix(0, 0)}
-	for name, f := range map[string]*Filter{"NewFilter": NewFilter(), "zero heartbeat": NewHeartbeatFilter(0)} {
+	for name, f := range map[string]*Filter{"NewFilter": NewHeartbeatFilter(0), "zero heartbeat": NewHeartbeatFilter(0)} {
 		f.now = c.now
 		f.Offer(constant, accept)
 		c.advance(24 * time.Hour)

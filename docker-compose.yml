@@ -18,6 +18,8 @@ services:
       LGB_AUTH_JWTSECRET: ${LGB_AUTH_JWTSECRET:?Set a unique random JWT secret in .env}
       LGB_AUTH_ADMIN_USER: ${LGB_AUTH_ADMIN_USER:-admin}
       LGB_AUTH_ADMIN_PASSWORD: ${LGB_AUTH_ADMIN_PASSWORD:-}
+      # Opens /metrics for Prometheus; empty keeps it closed.
+      LGB_SERVER_METRICSTOKEN: ${LGB_SERVER_METRICSTOKEN:-}
       LGB_MQTT_BROKERURL: ssl://mosquitto:8883
       LGB_MQTT_USERNAME: lgb
       LGB_MQTT_PASSWORDFILE: /run/mqtt-credentials/lgb-password

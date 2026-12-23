@@ -112,6 +112,16 @@ For HTTPS hostnames other than localhost, use that hostname in the URL and confi
 
 If LGB logs report that the certificate is not valid for `mosquitto`, confirm the broker certificate has a `DNS:mosquitto` subjectAltName and chains to the mounted MQTT CA. A common cause is a CN-only certificate; the preflight SAN check above rejects it. Correct the certificate and recreate Mosquitto so the new bind-mounted certificate is loaded. Do not disable hostname or CA verification.
 
+## Prometheus metrics
+
+`/metrics` answers 401 until you add a token of at least 16 characters to `$LGB_HOME/.env`, for example one from `openssl rand -hex 24`:
+
+```dotenv
+LGB_SERVER_METRICSTOKEN=<generated-token>
+```
+
+Recreate LGB with the same Compose files as any other update. Prometheus sends the value as a bearer token; the [README](../README.md#monitoring) has a scrape configuration. Compose publishes HTTPS on loopback only, so run Prometheus on the same host or reach LGB through your reverse proxy.
+
 ## Resetting a forgotten password
 
 `LGB_AUTH_ADMIN_PASSWORD` is used only while `users.db` is empty. After the first start the persisted hash wins, so changing or regenerating the value in `$LGB_HOME/.env` does not reset the password. Do not delete persisted data to recover an account; reset the password instead. If the password entry has already been removed from `.env`, use the opt-in `docker/production/no-bootstrap.yml` override for the Compose commands below; it uses Compose's `!reset` tag to clear the variable from the container environment.

@@ -26,7 +26,6 @@ func MinimalConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{
 		Gateway: config.GatewaySection{
-			ID:        "lgb-test",
 			LogLevel:  "info",
 			LogFormat: "text",
 			DataDir:   t.TempDir(),
@@ -45,15 +44,11 @@ func MinimalConfig(t *testing.T) *config.Config {
 			ClientID:     "lgb-test",
 			GroupID:      "test-group",
 			EdgeNodeID:   "lgb-test",
-			QoS:          1,
 			KeepAlive:    "30s",
 			CleanSession: true,
 		},
 		Historian: config.HistorianSection{
 			RetentionDays: 90,
-		},
-		PLCSim: config.PLCSimSection{
-			Addr: "127.0.0.1:44818", // default for tests; override per-test as needed
 		},
 	}
 }

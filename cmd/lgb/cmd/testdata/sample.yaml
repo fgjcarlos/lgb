@@ -2,7 +2,6 @@
 # All fields use valid values per MVP-FND-2.2 and MVP-FND-2.3.
 
 gateway:
-  id: "lgb-test"
   logLevel: "info"
   logFormat: "json"
   dataDir: "/tmp/lgb-test"

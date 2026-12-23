@@ -1,6 +1,5 @@
 # Production defaults; secrets and deployment-specific addresses are injected by Compose.
 gateway:
-  id: "lgb-production"
   logLevel: "info"
   logFormat: "json"
   dataDir: "/var/lib/lgb"
@@ -20,7 +19,6 @@ mqtt:
   clientID: "lgb-production"
   groupID: "lgb-production"
   edgeNodeID: "lgb-production"
-  qos: 1
   keepAlive: "30s"
   cleanSession: true
   tlsCACert: "/run/mqtt-certs/ca.crt"

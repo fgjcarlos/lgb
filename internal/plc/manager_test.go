@@ -71,7 +71,6 @@ func managerOnePLCConfig(name string) *config.Config {
 				Slot:          0,
 				SocketTimeout: "1s",
 				ScanRate:      "500ms",
-				KeepAlive:     true,
 				Tags: []config.TagDef{
 					{Name: "Temp", Type: "Float"},
 					{Name: "Count", Type: "Int32"},

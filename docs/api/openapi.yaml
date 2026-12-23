@@ -379,9 +379,6 @@ components:
           type: string
           description: Tag polling interval as a Go duration string.
           example: 1s
-        keep_alive:
-          type: boolean
-          default: false
         path:
           type: string
           default: ""
@@ -484,7 +481,7 @@ components:
 
     PLCResponse:
       type: object
-      required: [name, address, slot, socket_timeout, scan_rate, keep_alive, path, tags, retention_days]
+      required: [name, address, slot, socket_timeout, scan_rate, path, tags, retention_days]
       properties:
         name:
           type: string
@@ -496,8 +493,6 @@ components:
           type: string
         scan_rate:
           type: string
-        keep_alive:
-          type: boolean
         path:
           type: string
         tags:
@@ -728,6 +723,27 @@ paths:
                     format: date-time
         "401":
           description: Missing, expired, or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /metrics:
+    get:
+      summary: Prometheus metrics of the gateway
+      description: >-
+        State of the PLC connections, scans, reads and writes, and of the MQTT
+        connection. The bearer token is the one in `server.metricsToken`, not a
+        session token. Without a configured token the endpoint answers 401.
+      responses:
+        "200":
+          description: Metrics in the Prometheus text format.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: Missing or wrong metrics token, or none configured.
           content:
             application/json:
               schema:

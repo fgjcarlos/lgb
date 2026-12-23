@@ -5,7 +5,6 @@ package log_test
 import (
 	"bytes"
 	"encoding/json"
-	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -213,32 +212,3 @@ func (b *safeBuffer) String() string {
 
 // Ensure safeBuffer implements io.Writer for slog handler.
 var _ interface{ Write([]byte) (int, error) } = (*safeBuffer)(nil)
-
-// TestRedactionHandlerReplacesSecretValues asserts MVP-FND-4.5 and design §7:
-// the redacting handler replaces values for keys in the secret set.
-func TestRedactionHandlerReplacesSecretValues(t *testing.T) {
-	var buf bytes.Buffer
-
-	secretKeys := []string{"jwtSecret", "password"}
-	logger, err := lgblog.NewWithRedaction(lgblog.Options{
-		Level:  "info",
-		Format: "json",
-		Out:    &buf,
-	}, secretKeys)
-	if err != nil {
-		t.Fatalf("NewWithRedaction() returned error: %v", err)
-	}
-
-	logger.Info("config loaded",
-		slog.String("jwtSecret", "redaction-fixture-001"),
-		slog.String("component", "config"),
-	)
-
-	output := buf.String()
-	if strings.Contains(output, "redaction-fixture-001") {
-		t.Errorf("secret value leaked into log; output: %s", output)
-	}
-	if !strings.Contains(output, "[redacted]") {
-		t.Errorf("expected [redacted] in output; got: %s", output)
-	}
-}

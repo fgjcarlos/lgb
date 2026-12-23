@@ -10,7 +10,7 @@ import (
 func TestUnknownKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lgb.yaml")
 	yaml := `
-gateway: {id: a, loglevel: debug}
+gateway: {logFormat: text, loglevel: debug}
 historian: {enabled: true, retentionDays: 7}
 backup:
   repos: [{url: /r, retention: {keepDaily: 1, keepLast: 5}}]

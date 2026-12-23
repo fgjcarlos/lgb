@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fgjcarlos/lgb/internal/auth"
 	"github.com/fgjcarlos/lgb/internal/backup"
 )
 
@@ -22,8 +23,13 @@ func newBackupTestServer(t *testing.T, fakeRestic string) (string, func()) {
 	mgr := backup.NewManager(runner, []backup.Repository{
 		{URL: filepath.Join(t.TempDir(), "repo"), Password: "pw"},
 	})
-	_, baseURL, stop := startAPITestServerWithOpts(t, &snapshotPLCManager{}, Opts{BkpMgr: mgr})
+	_, baseURL, stop := startAPITestServerWithOpts(t, &snapshotPLCManager{}, backupOpts(mgr))
 	return baseURL, stop
+}
+
+// backupOpts wires mgr the way the server command does: with a scheduler.
+func backupOpts(mgr *backup.Manager) Opts {
+	return Opts{BkpMgr: mgr, BkpSch: backup.NewScheduler(mgr, []string{"/data/backup-tmp"}, 24*time.Hour)}
 }
 
 // writeFakeRestic writes an executable shell script at path and returns it.
@@ -278,7 +284,7 @@ printf '{"message_type":"summary"}\n'
 	mgr := backup.NewManager(backup.NewRunner(fake), []backup.Repository{
 		{URL: "repo", Password: "pw", Retention: backup.RetentionPolicy{KeepDaily: 7, Prune: true}},
 	})
-	_, baseURL, stop := startAPITestServerWithOpts(t, &snapshotPLCManager{}, Opts{BkpMgr: mgr})
+	_, baseURL, stop := startAPITestServerWithOpts(t, &snapshotPLCManager{}, backupOpts(mgr))
 	defer stop()
 
 	resp, err := http.Post(baseURL+"/api/backup/trigger", "application/json", nil)
@@ -306,7 +312,7 @@ printf '{"message_type":"summary"}\n'
 func TestRecordScheduledBackup_UpdatesStatus(t *testing.T) {
 	fake := writeFakeRestic(t, "#!/bin/sh\nprintf '{}\n'")
 	mgr := backup.NewManager(backup.NewRunner(fake), nil)
-	srv, baseURL, stop := startAPITestServerWithOpts(t, &snapshotPLCManager{}, Opts{BkpMgr: mgr})
+	srv, baseURL, stop := startAPITestServerWithOpts(t, &snapshotPLCManager{}, backupOpts(mgr))
 	defer stop()
 
 	srv.RecordScheduledBackup(errors.New("backup repo r: boom"))
@@ -322,7 +328,7 @@ func TestRecordScheduledBackup_UpdatesStatus(t *testing.T) {
 func TestRecordScheduledBackup_KeepsManualRunning(t *testing.T) {
 	fake := writeFakeRestic(t, "#!/bin/sh\nsleep 2\nprintf '{}\n'")
 	mgr := backup.NewManager(backup.NewRunner(fake), []backup.Repository{{URL: "repo", Password: "pw"}})
-	srv, baseURL, stop := startAPITestServerWithOpts(t, &snapshotPLCManager{}, Opts{BkpMgr: mgr})
+	srv, baseURL, stop := startAPITestServerWithOpts(t, &snapshotPLCManager{}, backupOpts(mgr))
 	defer stop()
 
 	resp, err := http.Post(baseURL+"/api/backup/trigger", "application/json", nil)
@@ -333,5 +339,47 @@ func TestRecordScheduledBackup_KeepsManualRunning(t *testing.T) {
 	srv.RecordScheduledBackup(nil)
 	if body := getBackupStatus(t, baseURL); body.Status != "running" {
 		t.Fatalf("scheduled result released the manual run: status = %q", body.Status)
+	}
+}
+
+// The manual trigger must do what the scheduler does: refresh the historian
+// snapshot and hand restic its directory. It used to pass no paths at all.
+func TestHandleBackupTrigger_RunsSchedulerCycleAndAudits(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "calls.log")
+	fake := writeFakeRestic(t, `#!/bin/sh
+printf '%s\n' "$*" >> "`+logPath+`"
+printf '{"message_type":"summary"}\n'
+`)
+	mgr := backup.NewManager(backup.NewRunner(fake), []backup.Repository{{URL: "repo", Password: "pw"}})
+	sched := backup.NewScheduler(mgr, []string{"/data/backup-tmp"}, 24*time.Hour)
+	sched.PreBackup = func(context.Context) error {
+		return os.WriteFile(logPath, []byte("snapshot\n"), 0o600)
+	}
+	auditDir := t.TempDir()
+	auditLog, err := auth.OpenAuditLogger(auditDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auditLog.Close()
+	_, baseURL, stop := startAPITestServerWithOpts(t, &snapshotPLCManager{},
+		Opts{BkpMgr: mgr, BkpSch: sched, AuditLog: auditLog})
+	defer stop()
+
+	if got := statusOf(t, http.MethodPost, baseURL+"/api/backup/trigger", "", ""); got != http.StatusAccepted {
+		t.Fatalf("trigger: %d", got)
+	}
+	if body := waitBackupStatus(t, baseURL); body.Status != "idle" || body.LastRun == nil {
+		t.Fatalf("status = %+v", body)
+	}
+	calls, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "snapshot\n-r repo backup /data/backup-tmp --json\n"; string(calls) != want {
+		t.Fatalf("calls = %q; want %q", calls, want)
+	}
+	events := readAuditEventsDCMD(t, auditDir)
+	if len(events) != 1 || events[0].Action != "backup.trigger" || events[0].IP == "" {
+		t.Fatalf("audit = %+v; want one backup.trigger with the client address", events)
 	}
 }

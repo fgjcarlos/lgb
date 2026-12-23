@@ -68,6 +68,11 @@ type HistorianWriter interface {
 type BackupScheduler interface {
 	Start(ctx context.Context)
 	Stop() error
+	// Trigger starts a run now and reports its outcome to done. It returns
+	// backup.ErrRunning while another run is in progress.
+	Trigger(done func(err error)) error
+	// Running reports whether a run, scheduled or triggered, is in progress.
+	Running() bool
 }
 
 // OPCUAServer is the interface the OPC UA server must satisfy

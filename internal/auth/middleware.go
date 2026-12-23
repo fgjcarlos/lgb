@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -24,17 +26,39 @@ func WithClaims(ctx context.Context, claims *Claims) context.Context {
 	return context.WithValue(ctx, claimsKey, claims)
 }
 
-func Middleware(ts *TokenService) func(http.Handler) http.Handler {
+// writeError answers with the API error envelope documented in openapi.yaml.
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	body.Error.Code, body.Error.Message = code, message
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// Middleware rejects requests without a live session (see
+// TokenService.Authenticate) and puts the claims in the request context.
+// users may be nil, in which case only the token itself is checked.
+func Middleware(ts *TokenService, users *UserStore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token := ExtractToken(r)
 			if token == "" {
-				http.Error(w, `{"error":"missing authorization token"}`, http.StatusUnauthorized)
+				writeError(w, http.StatusUnauthorized, "unauthorized", "missing authorization token")
 				return
 			}
-			claims, err := ts.Validate(token)
+			claims, err := ts.Authenticate(r.Context(), users, token)
+			if errors.Is(err, ErrTokenInvalid) || errors.Is(err, ErrTokenExpired) {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+				return
+			}
 			if err != nil {
-				http.Error(w, `{"error":"invalid or expired token"}`, http.StatusUnauthorized)
+				// Not a 401: a store fault must not sign the user out.
+				writeError(w, http.StatusInternalServerError, "internal_error", "could not verify session")
 				return
 			}
 			ctx := context.WithValue(r.Context(), claimsKey, claims)
@@ -52,11 +76,11 @@ func RequireRole(roles ...Role) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims, ok := ClaimsFromContext(r.Context())
 			if !ok {
-				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				writeError(w, http.StatusUnauthorized, "unauthorized", "missing authorization token")
 				return
 			}
 			if !allowed[claims.Role] {
-				http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+				writeError(w, http.StatusForbidden, "forbidden", "your role does not allow this action")
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(r.Context()))

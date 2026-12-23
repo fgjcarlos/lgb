@@ -221,10 +221,16 @@ export function Backup() {
     },
   });
 
-  // Stop polling once status returns to idle/failed; refresh snapshots.
+  // Follow any run in progress, including scheduled ones and those started
+  // before this page opened. Stop once status returns to idle/failed; refresh
+  // snapshots.
   useEffect(() => {
-    if (!polling) return;
     const status = statusQuery.data?.status;
+    if (status === "running") {
+      setPolling(true);
+      return;
+    }
+    if (!polling) return;
     if (status === "idle" || status === "failed") {
       setPolling(false);
       queryClient.invalidateQueries({ queryKey: ["backup", "snapshots"] });

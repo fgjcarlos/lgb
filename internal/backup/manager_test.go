@@ -204,3 +204,57 @@ func TestScheduler_CancelledRunIsNotReported(t *testing.T) {
 		t.Fatalf("OnResult called %d times for a run cancelled at shutdown", n)
 	}
 }
+
+func TestScheduler_RunsNeverOverlap(t *testing.T) {
+	mgr := backup.NewManager(backup.NewRunner("unused"), nil)
+	sched := backup.NewScheduler(mgr, []string{"/data"}, 5*time.Millisecond)
+	entered := make(chan struct{}, 100)
+	release := make(chan struct{})
+	var active, overlaps atomic.Int32
+	sched.PreBackup = func(context.Context) error {
+		if active.Add(1) > 1 {
+			overlaps.Add(1)
+		}
+		defer active.Add(-1)
+		entered <- struct{}{}
+		<-release
+		return nil
+	}
+	scheduled := make(chan error, 100)
+	sched.OnResult = func(err error) { scheduled <- err }
+
+	manual := make(chan error, 1)
+	if err := sched.Trigger(func(err error) { manual <- err }); err != nil {
+		t.Fatalf("Trigger: %v", err)
+	}
+	<-entered
+	ctx, cancel := context.WithCancel(context.Background())
+	sched.Start(ctx)
+	time.Sleep(50 * time.Millisecond) // several ticks go by during the manual run
+	if !sched.Running() {
+		t.Error("Running() = false during a manual run")
+	}
+	if err := sched.Trigger(func(error) {}); !errors.Is(err, backup.ErrRunning) {
+		t.Errorf("second Trigger: err = %v; want ErrRunning", err)
+	}
+	if len(entered) != 0 || len(scheduled) != 0 {
+		t.Error("a scheduled run started during the manual one")
+	}
+	close(release)
+	if err := <-manual; err != nil {
+		t.Errorf("manual run: %v", err)
+	}
+	select {
+	case <-scheduled:
+	case <-time.After(5 * time.Second):
+		t.Error("the schedule did not resume")
+	}
+	cancel()
+	_ = sched.Stop()
+	if n := overlaps.Load(); n != 0 {
+		t.Errorf("%d overlapping runs", n)
+	}
+	if err := sched.Trigger(func(error) {}); !errors.Is(err, backup.ErrStopped) {
+		t.Errorf("Trigger after Stop: err = %v; want ErrStopped", err)
+	}
+}

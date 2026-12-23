@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -60,7 +61,7 @@ func withMiddleware(h http.Handler, mws ...func(http.Handler) http.Handler) http
 func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	if s.authTokens != nil {
 		mux.Handle("GET /api/tags/current",
-			withMiddleware(http.HandlerFunc(s.handleCurrentTags), authMiddleware(s.authTokens)))
+			withMiddleware(http.HandlerFunc(s.handleCurrentTags), s.authMiddleware()))
 	} else {
 		mux.HandleFunc("GET /api/tags/current", s.handleCurrentTags)
 	}
@@ -70,11 +71,11 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	if s.authTokens != nil {
 		mux.Handle("POST /api/auth/refresh",
-			withMiddleware(http.HandlerFunc(s.handleRefresh), authMiddleware(s.authTokens)))
+			withMiddleware(http.HandlerFunc(s.handleRefresh), s.authMiddleware()))
 		mux.Handle("POST /api/auth/logout",
-			withMiddleware(http.HandlerFunc(s.handleLogout), authMiddleware(s.authTokens)))
+			withMiddleware(http.HandlerFunc(s.handleLogout), s.authMiddleware()))
 		mux.Handle("GET /api/auth/me",
-			withMiddleware(http.HandlerFunc(s.handleMe), authMiddleware(s.authTokens)))
+			withMiddleware(http.HandlerFunc(s.handleMe), s.authMiddleware()))
 	} else {
 		mux.HandleFunc("POST /api/auth/refresh", s.handleRefresh)
 		mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
@@ -87,10 +88,10 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	// This mirrors the doctor/mappings pattern (R75-4).
 	if s.authTokens != nil {
 		mux.Handle("GET /api/historian/query",
-			withMiddleware(http.HandlerFunc(s.handleHistorianQuery), authMiddleware(s.authTokens)))
+			withMiddleware(http.HandlerFunc(s.handleHistorianQuery), s.authMiddleware()))
 		// Effective per-tag retention (#85) — viewer+, like the query.
 		mux.Handle("GET /api/historian/retention",
-			withMiddleware(http.HandlerFunc(s.handleHistorianRetention), authMiddleware(s.authTokens)))
+			withMiddleware(http.HandlerFunc(s.handleHistorianRetention), s.authMiddleware()))
 	} else {
 		mux.HandleFunc("GET /api/historian/query", s.handleHistorianQuery)
 		mux.HandleFunc("GET /api/historian/retention", s.handleHistorianRetention)
@@ -99,7 +100,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	// Doctor endpoint — viewer+.
 	if s.authTokens != nil {
 		mux.Handle("GET /api/doctor",
-			withMiddleware(http.HandlerFunc(s.handleDoctor), authMiddleware(s.authTokens)))
+			withMiddleware(http.HandlerFunc(s.handleDoctor), s.authMiddleware()))
 	} else {
 		mux.HandleFunc("GET /api/doctor", s.handleDoctor)
 	}
@@ -107,7 +108,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	// Config / tag-mapping read endpoint — viewer+.
 	if s.authTokens != nil {
 		mux.Handle("GET /api/config/mappings",
-			withMiddleware(http.HandlerFunc(s.handleConfigMappings), authMiddleware(s.authTokens)))
+			withMiddleware(http.HandlerFunc(s.handleConfigMappings), s.authMiddleware()))
 	} else {
 		mux.HandleFunc("GET /api/config/mappings", s.handleConfigMappings)
 	}
@@ -116,7 +117,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	if s.bkpMgr != nil {
 		if s.authTokens != nil {
 			adminMWs := []func(http.Handler) http.Handler{
-				authMiddleware(s.authTokens),
+				s.authMiddleware(),
 				auth.RequireRole(auth.RoleAdmin),
 			}
 			mux.Handle("POST /api/backup/trigger",
@@ -138,7 +139,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	// User CRUD endpoints — admin only.
 	if s.userStore != nil && s.authTokens != nil {
 		adminMWs := []func(http.Handler) http.Handler{
-			authMiddleware(s.authTokens),
+			s.authMiddleware(),
 			auth.RequireRole(auth.RoleAdmin),
 		}
 		mux.Handle("GET /api/users",
@@ -176,11 +177,11 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		// RequireRole is an exact-match allowlist (not a minimum rank), so
 		// "viewer or higher" must enumerate every role.
 		viewerMWs := []func(http.Handler) http.Handler{
-			authMiddleware(s.authTokens),
+			s.authMiddleware(),
 			auth.RequireRole(auth.RoleViewer, auth.RoleOperator, auth.RoleAdmin),
 		}
 		adminMWs := []func(http.Handler) http.Handler{
-			authMiddleware(s.authTokens),
+			s.authMiddleware(),
 			auth.RequireRole(auth.RoleAdmin),
 		}
 		mux.Handle("GET /api/plcs",
@@ -196,10 +197,9 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	}
 }
 
-// authMiddleware is a thin adapter that converts auth.Middleware to the
-// func(http.Handler) http.Handler signature expected by withMiddleware.
-func authMiddleware(ts *auth.TokenService) func(http.Handler) http.Handler {
-	return auth.Middleware(ts)
+// authMiddleware requires a live session for one of the configured users.
+func (s *Server) authMiddleware() func(http.Handler) http.Handler {
+	return auth.Middleware(s.authTokens, s.userStore)
 }
 
 // PublishTagUpdate pushes a PLC tag update to realtime API subscribers.
@@ -259,6 +259,7 @@ func (s *Server) handleTagsWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// When authentication is enabled, the client must send an auth frame as the
 	// very first message before any tag data is streamed. (R71-3)
+	var token string
 	if s.authTokens != nil {
 		authCtx, authCancel := context.WithTimeout(r.Context(), 5*time.Second)
 		var frame wsAuthFrame
@@ -268,7 +269,8 @@ func (s *Server) handleTagsWebSocket(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close(websocket.StatusCode(4001), "auth failed")
 			return
 		}
-		if _, err := s.authTokens.Validate(frame.Token); err != nil {
+		token = frame.Token
+		if _, err := s.authTokens.Authenticate(r.Context(), s.userStore, token); err != nil {
 			_ = conn.Close(websocket.StatusCode(4001), "auth failed")
 			return
 		}
@@ -292,6 +294,22 @@ func (s *Server) handleTagsWebSocket(w http.ResponseWriter, r *http.Request) {
 		writeMu.Lock()
 		defer writeMu.Unlock()
 		return wsjson.Write(ctx, conn, value)
+	}
+
+	// endSession closes the stream once its session is over: user deleted,
+	// password changed or token expired. A store fault keeps the stream; the
+	// next ping checks again.
+	endSession := func() bool {
+		if s.authTokens == nil {
+			return false
+		}
+		_, err := s.authTokens.Authenticate(ctx, s.userStore, token)
+		if !errors.Is(err, auth.ErrTokenInvalid) && !errors.Is(err, auth.ErrTokenExpired) {
+			return false
+		}
+		_ = conn.Close(websocket.StatusCode(4001), "session ended")
+		cancel()
+		return true
 	}
 
 	go func() {
@@ -318,7 +336,14 @@ func (s *Server) handleTagsWebSocket(w http.ResponseWriter, r *http.Request) {
 					writeErr <- err
 					return
 				}
+			case <-sub.recheck:
+				if endSession() {
+					return
+				}
 			case <-ticker.C:
+				if endSession() {
+					return
+				}
 				if err := writeJSONMessage(struct {
 					Type string `json:"type"`
 				}{Type: "ping"}); err != nil {

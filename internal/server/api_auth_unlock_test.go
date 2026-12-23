@@ -61,7 +61,7 @@ func TestLoginUnlock_AdminClearsLockoutAndAudits(t *testing.T) {
 	admin := env.seedUser(t, "root", auth.RoleAdmin)
 	lockOut(t, env.baseURL, "alice")
 
-	if code := unlock(t, env.baseURL, unlockBody("alice"), adminToken(t, env.tokens, admin.ID, "root")); code != http.StatusNoContent {
+	if code := unlock(t, env.baseURL, unlockBody("alice"), sessionToken(t, env.tokens, admin)); code != http.StatusNoContent {
 		t.Fatalf("unlock: expected 204, got %d", code)
 	}
 	if code := postLogin(t, env.baseURL, "alice", "password1234"); code != http.StatusOK {
@@ -84,7 +84,7 @@ func TestLoginUnlock_AnyUsernameShape(t *testing.T) {
 		env := newUsersAuditEnv(t) // fresh env: lockOut would otherwise hit the per-IP limit
 		admin := env.seedUser(t, "root", auth.RoleAdmin)
 		lockOut(t, env.baseURL, name)
-		if code := unlock(t, env.baseURL, unlockBody(name), adminToken(t, env.tokens, admin.ID, "root")); code != http.StatusNoContent {
+		if code := unlock(t, env.baseURL, unlockBody(name), sessionToken(t, env.tokens, admin)); code != http.StatusNoContent {
 			t.Fatalf("unlock %.20q: expected 204, got %d", name, code)
 		}
 		if code := postLogin(t, env.baseURL, name, "wrong-password"); code != http.StatusUnauthorized {
@@ -97,7 +97,7 @@ func TestLoginUnlock_AnyUsernameShape(t *testing.T) {
 func TestLoginUnlock_UniformForUnknownOrUnlockedUser(t *testing.T) {
 	env := newUsersAuditEnv(t)
 	admin := env.seedUser(t, "root", auth.RoleAdmin)
-	tok := adminToken(t, env.tokens, admin.ID, "root")
+	tok := sessionToken(t, env.tokens, admin)
 	for _, name := range []string{"ghost", "root"} {
 		if code := unlock(t, env.baseURL, unlockBody(name), tok); code != http.StatusNoContent {
 			t.Fatalf("unlock %q: expected 204, got %d", name, code)
@@ -118,7 +118,7 @@ func TestLoginUnlock_NonAdminRejectedLockoutKept(t *testing.T) {
 		token string
 		want  int
 	}{
-		{viewerToken(t, env.tokens, viewer.ID, "vera"), http.StatusForbidden},
+		{sessionToken(t, env.tokens, viewer), http.StatusForbidden},
 		{"", http.StatusUnauthorized},
 	}
 	for _, c := range cases {
@@ -137,7 +137,7 @@ func TestLoginUnlock_NonAdminRejectedLockoutKept(t *testing.T) {
 func TestLoginUnlock_BadBodyRejected(t *testing.T) {
 	env := newUsersAuditEnv(t)
 	admin := env.seedUser(t, "root", auth.RoleAdmin)
-	tok := adminToken(t, env.tokens, admin.ID, "root")
+	tok := sessionToken(t, env.tokens, admin)
 	for _, body := range []string{"", "{", `{"username":""}`, `{"username":"` + strings.Repeat("a", 5<<10) + `"}`} {
 		if code := unlock(t, env.baseURL, body, tok); code != http.StatusBadRequest {
 			t.Fatalf("body %.20q: expected 400, got %d", body, code)
@@ -156,7 +156,7 @@ func TestLoginUnlock_AuditFailureKeepsLockout(t *testing.T) {
 	lockOut(t, env.baseURL, "alice")
 	_ = env.auditLog.Close() // every later audit write fails
 
-	if code := unlock(t, env.baseURL, unlockBody("alice"), adminToken(t, env.tokens, admin.ID, "root")); code != http.StatusInternalServerError {
+	if code := unlock(t, env.baseURL, unlockBody("alice"), sessionToken(t, env.tokens, admin)); code != http.StatusInternalServerError {
 		t.Fatalf("unlock with failing audit: expected 500, got %d", code)
 	}
 	if code := postLogin(t, env.baseURL, "alice", "password1234"); code != http.StatusTooManyRequests {

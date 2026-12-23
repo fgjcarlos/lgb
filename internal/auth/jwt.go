@@ -1,7 +1,12 @@
 package auth
 
 import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -32,6 +37,8 @@ type Claims struct {
 	UserID   int64  `json:"uid"`
 	Username string `json:"sub"`
 	Role     Role   `json:"role"`
+	// Stamp ties the token to the password it was issued under (see sessionStamp).
+	Stamp string `json:"stp,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -44,12 +51,30 @@ func NewTokenService(secret string, ttl time.Duration) *TokenService {
 	return &TokenService{secret: []byte(secret), ttl: ttl}
 }
 
+// IssueFor issues a session token for a stored user. Only these tokens pass
+// Authenticate when a user store is configured.
+func (s *TokenService) IssueFor(u *User) (string, error) {
+	return s.issue(u.ID, u.Username, u.Role, u.sessionStamp())
+}
+
+// Reissue extends the session behind claims returned by Authenticate. It keeps
+// their stamp, so a password change in between still ends the session.
+func (s *TokenService) Reissue(c *Claims) (string, error) {
+	return s.issue(c.UserID, c.Username, c.Role, c.Stamp)
+}
+
+// Issue issues a token that is not tied to a stored user.
 func (s *TokenService) Issue(userID int64, username string, role Role) (string, error) {
+	return s.issue(userID, username, role, "")
+}
+
+func (s *TokenService) issue(userID int64, username string, role Role, stamp string) (string, error) {
 	now := time.Now()
 	claims := Claims{
 		UserID:   userID,
 		Username: username,
 		Role:     role,
+		Stamp:    stamp,
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(s.ttl)),
@@ -78,4 +103,38 @@ func (s *TokenService) Validate(tokenStr string) (*Claims, error) {
 		return nil, ErrTokenInvalid
 	}
 	return claims, nil
+}
+
+// Authenticate validates a token and checks it against the live user, so a
+// deleted user or a changed password ends the session at once. The returned
+// claims carry the user's current name and role, not the ones in the token.
+//
+// ErrTokenInvalid and ErrTokenExpired mean the session is over; any other error
+// means the user could not be checked. A nil store skips the check.
+func (s *TokenService) Authenticate(ctx context.Context, users *UserStore, tokenStr string) (*Claims, error) {
+	claims, err := s.Validate(tokenStr)
+	if err != nil || users == nil {
+		return claims, err
+	}
+	user, err := users.GetByID(ctx, claims.UserID)
+	if errors.Is(err, ErrUserNotFound) {
+		return nil, ErrTokenInvalid
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check session user: %w", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(claims.Stamp), []byte(user.sessionStamp())) != 1 {
+		return nil, ErrTokenInvalid
+	}
+	claims.Username = user.Username
+	claims.Role = user.Role
+	return claims, nil
+}
+
+// sessionStamp is a digest of the password hash. bcrypt salts every hash, so any
+// password change (even to the same password) yields a new stamp and invalidates
+// the tokens issued before it, without a session table.
+func (u *User) sessionStamp() string {
+	sum := sha256.Sum256([]byte("lgb-session:" + u.PasswordHash))
+	return hex.EncodeToString(sum[:16])
 }

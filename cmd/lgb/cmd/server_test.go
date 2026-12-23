@@ -106,9 +106,18 @@ func TestServerCmd_DoctorSkipsOwnHTTPPort(t *testing.T) {
 	cfg.Server.HTTPAddr = fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t))
 	cfg.Historian.RetentionDays = 0
 	cfg.MQTT.GroupID = ""
-	d := &Deps{Config: cfg, UserStoreFactory: seededUserStoreFactory(t)}
+	factory := seededUserStoreFactory(t)
+	d := &Deps{Config: cfg, UserStoreFactory: factory}
 
-	token, err := auth.NewTokenService(cfg.Auth.JwtSecret, time.Hour).Issue(1, "admin", auth.RoleAdmin)
+	users, err := factory(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := users.GetByUsername(context.Background(), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.NewTokenService(cfg.Auth.JwtSecret, time.Hour).IssueFor(admin)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -148,6 +148,10 @@ func (s *Server) handleUpdateUserRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.userStore.UpdateRole(r.Context(), id, req.Role); err != nil {
+		if errors.Is(err, auth.ErrLastAdmin) {
+			writeAPIError(w, http.StatusConflict, "last_admin", "cannot demote the last admin user")
+			return
+		}
 		if errors.Is(err, auth.ErrUserNotFound) {
 			writeAPIError(w, http.StatusNotFound, "user_not_found", "user not found")
 			return
@@ -173,7 +177,8 @@ func (s *Server) handleUpdateUserRole(w http.ResponseWriter, r *http.Request) {
 	}{Data: userToResponse(user)})
 }
 
-// handleUpdateUserPassword resets the password of a user.
+// handleUpdateUserPassword resets the password of a user, which ends all of the
+// sessions that user has open.
 // PUT /api/users/{id}/password  (admin only)
 func (s *Server) handleUpdateUserPassword(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseUserID(w, r)
@@ -202,6 +207,7 @@ func (s *Server) handleUpdateUserPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	s.tagHub.recheckSessions()
 	// Never put the password (or its hash) in the audit detail.
 	s.auditUserAction(r, "user.password_reset", id, "")
 	w.WriteHeader(http.StatusNoContent)
@@ -225,7 +231,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Fetch the target user to know their role before deletion.
+	// Fetch the target user for the audit detail before deletion.
 	user, err := s.userStore.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, auth.ErrUserNotFound) {
@@ -236,20 +242,11 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Last-admin guard: if the target is an admin, ensure there is more than one.
-	if user.Role == auth.RoleAdmin {
-		adminCount, err := s.userStore.CountByRole(ctx, auth.RoleAdmin)
-		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not count admins")
-			return
-		}
-		if adminCount <= 1 {
+	if err := s.userStore.Delete(ctx, id); err != nil {
+		if errors.Is(err, auth.ErrLastAdmin) {
 			writeAPIError(w, http.StatusConflict, "last_admin", "cannot delete the last admin user")
 			return
 		}
-	}
-
-	if err := s.userStore.Delete(ctx, id); err != nil {
 		if errors.Is(err, auth.ErrUserNotFound) {
 			writeAPIError(w, http.StatusNotFound, "user_not_found", "user not found")
 			return
@@ -258,6 +255,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.tagHub.recheckSessions()
 	s.auditUserAction(r, "user.delete", id, userAuditDetail(user))
 	w.WriteHeader(http.StatusNoContent)
 }

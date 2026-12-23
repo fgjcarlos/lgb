@@ -160,7 +160,7 @@ func TestHandleRefresh_ValidToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	originalToken, err := tokens.Issue(user.ID, user.Username, user.Role)
+	originalToken, err := tokens.IssueFor(user)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -231,12 +231,15 @@ func TestHandleRefresh_DeletedUser_Returns401(t *testing.T) {
 	defer stop()
 
 	ctx := context.Background()
+	if _, err := store.Create(ctx, "other-admin", "correctpassword", auth.RoleAdmin); err != nil {
+		t.Fatalf("create other admin: %v", err)
+	}
 	user, err := store.Create(ctx, "alice", "correctpassword", auth.RoleAdmin)
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 
-	tok, err := tokens.Issue(user.ID, user.Username, user.Role)
+	tok, err := tokens.IssueFor(user)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -258,12 +261,15 @@ func TestHandleRefresh_DemotedUser_ReturnsNewRole(t *testing.T) {
 
 	ctx := context.Background()
 	// Create the user as admin, issue token, then demote to viewer.
+	if _, err := store.Create(ctx, "other-admin", "correctpassword", auth.RoleAdmin); err != nil {
+		t.Fatalf("create other admin: %v", err)
+	}
 	user, err := store.Create(ctx, "alice", "correctpassword", auth.RoleAdmin)
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 
-	tok, err := tokens.Issue(user.ID, user.Username, auth.RoleAdmin)
+	tok, err := tokens.IssueFor(user)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

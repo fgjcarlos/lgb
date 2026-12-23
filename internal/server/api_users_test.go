@@ -31,6 +31,17 @@ func newUsersTestServerFull(t *testing.T) (*auth.UserStore, *auth.TokenService, 
 	return store, tokens, baseURL, stop
 }
 
+// sessionToken issues the token a login of the stored user would get.
+func sessionToken(t *testing.T, tokens *auth.TokenService, u *auth.User) string {
+	t.Helper()
+	tok, err := tokens.IssueFor(u)
+	if err != nil {
+		t.Fatalf("issue session token: %v", err)
+	}
+	return tok
+}
+
+// adminToken issues a token for servers without a user store.
 func adminToken(t *testing.T, tokens *auth.TokenService, id int64, username string) string {
 	t.Helper()
 	tok, err := tokens.Issue(id, username, auth.RoleAdmin)
@@ -88,7 +99,7 @@ func TestHandleListUsers_AdminGets200WithList(t *testing.T) {
 	_, _ = store.Create(ctx, "viewer1", "pass", auth.RoleViewer)
 	_, _ = store.Create(ctx, "viewer2", "pass", auth.RoleViewer)
 
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 	resp := doRequest(t, http.MethodGet, baseURL+"/api/users", "", tok)
 	defer resp.Body.Close()
 
@@ -131,7 +142,7 @@ func TestHandleListUsers_ViewerGets403(t *testing.T) {
 		t.Fatalf("create viewer: %v", err)
 	}
 
-	tok := viewerToken(t, tokens, viewer.ID, viewer.Username)
+	tok := sessionToken(t, tokens, viewer)
 	resp := doRequest(t, http.MethodGet, baseURL+"/api/users", "", tok)
 	defer resp.Body.Close()
 
@@ -148,7 +159,7 @@ func TestHandleCreateUser_AdminCreatesViewer201(t *testing.T) {
 	ctx := context.Background()
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/users",
 		`{"username":"bob","password":"correctpassword","role":"viewer"}`, tok)
@@ -186,7 +197,7 @@ func TestHandleCreateUser_DuplicateUsername409(t *testing.T) {
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
 	_, _ = store.Create(ctx, "alice", "pass", auth.RoleViewer)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/users",
 		`{"username":"alice","password":"correctpassword","role":"viewer"}`, tok)
@@ -204,7 +215,7 @@ func TestHandleCreateUser_InvalidRole400(t *testing.T) {
 	ctx := context.Background()
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/users",
 		`{"username":"bob","password":"pw","role":"superuser"}`, tok)
@@ -222,7 +233,7 @@ func TestHandleCreateUser_PasswordTooShort400(t *testing.T) {
 	ctx := context.Background()
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	// 11-char password — one short of the 12-char minimum.
 	resp := doRequest(t, http.MethodPost, baseURL+"/api/users",
@@ -241,7 +252,7 @@ func TestHandleCreateUser_PasswordTooLong400(t *testing.T) {
 	ctx := context.Background()
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	// 73-byte password — one byte over the 72-byte bcrypt limit.
 	longPwd := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -262,7 +273,7 @@ func TestHandleUpdateUserPassword_PasswordTooShort400(t *testing.T) {
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
 	target, _ := store.Create(ctx, "viewer1", "pass", auth.RoleViewer)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodPut,
 		fmt.Sprintf("%s/api/users/%d/password", baseURL, target.ID),
@@ -282,7 +293,7 @@ func TestHandleUpdateUserPassword_PasswordTooLong400(t *testing.T) {
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
 	target, _ := store.Create(ctx, "viewer1", "pass", auth.RoleViewer)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	longPwd := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	body := fmt.Sprintf(`{"password":%q}`, longPwd)
@@ -306,7 +317,7 @@ func TestHandleGetUser_Admin200(t *testing.T) {
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
 	target, _ := store.Create(ctx, "viewer1", "pass", auth.RoleViewer)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodGet, fmt.Sprintf("%s/api/users/%d", baseURL, target.ID), "", tok)
 	defer resp.Body.Close()
@@ -334,7 +345,7 @@ func TestHandleGetUser_NotFound404(t *testing.T) {
 	ctx := context.Background()
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodGet, baseURL+"/api/users/999", "", tok)
 	defer resp.Body.Close()
@@ -354,7 +365,7 @@ func TestHandleUpdateUserRole_Admin200(t *testing.T) {
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
 	target, _ := store.Create(ctx, "viewer1", "pass", auth.RoleViewer)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodPut,
 		fmt.Sprintf("%s/api/users/%d/role", baseURL, target.ID),
@@ -385,7 +396,7 @@ func TestHandleUpdateUserRole_InvalidRole400(t *testing.T) {
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
 	target, _ := store.Create(ctx, "viewer1", "pass", auth.RoleViewer)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodPut,
 		fmt.Sprintf("%s/api/users/%d/role", baseURL, target.ID),
@@ -404,7 +415,7 @@ func TestHandleUpdateUserRole_NotFound404(t *testing.T) {
 	ctx := context.Background()
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodPut, baseURL+"/api/users/999/role",
 		`{"role":"viewer"}`, tok)
@@ -425,7 +436,7 @@ func TestHandleUpdateUserPassword_Admin204(t *testing.T) {
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
 	target, _ := store.Create(ctx, "viewer1", "oldpass", auth.RoleViewer)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodPut,
 		fmt.Sprintf("%s/api/users/%d/password", baseURL, target.ID),
@@ -443,7 +454,7 @@ func TestHandleUpdateUserPassword_NotFound404(t *testing.T) {
 	ctx := context.Background()
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodPut, baseURL+"/api/users/999/password",
 		`{"password":"newpassword123"}`, tok)
@@ -464,7 +475,7 @@ func TestHandleDeleteUser_Admin204(t *testing.T) {
 
 	admin, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
 	viewer, _ := store.Create(ctx, "viewer1", "pass", auth.RoleViewer)
-	tok := adminToken(t, tokens, admin.ID, admin.Username)
+	tok := sessionToken(t, tokens, admin)
 
 	resp := doRequest(t, http.MethodDelete,
 		fmt.Sprintf("%s/api/users/%d", baseURL, viewer.ID), "", tok)
@@ -485,7 +496,7 @@ func TestHandleDeleteUser_SelfDelete409(t *testing.T) {
 	_, _ = store.Create(ctx, "admin2", "password123456", auth.RoleAdmin)
 
 	// Authenticate as admin1 and try to delete their own account.
-	tok := adminToken(t, tokens, admin1.ID, admin1.Username)
+	tok := sessionToken(t, tokens, admin1)
 	resp := doRequest(t, http.MethodDelete,
 		fmt.Sprintf("%s/api/users/%d", baseURL, admin1.ID), "", tok)
 	defer resp.Body.Close()
@@ -501,32 +512,22 @@ func TestHandleDeleteUser_SelfDelete409(t *testing.T) {
 	}
 }
 
+// An admin can only reach the last-admin guard of DELETE by racing another
+// request (self-delete is refused first), so call the handler directly.
 func TestHandleDeleteUser_LastAdmin409(t *testing.T) {
-	store, tokens, baseURL, stop := newUsersTestServerFull(t)
+	srv, store, _, stop := newAuthTestServer(t)
 	defer stop()
-	ctx := context.Background()
+	last, _ := store.Create(context.Background(), "admin", "pass", auth.RoleAdmin)
 
-	// Create two admins so we can obtain a valid admin token for the caller
-	// without triggering the self-delete guard.
-	admin1, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
-	admin2, _ := store.Create(ctx, "admin2", "pass", auth.RoleAdmin)
+	req := httptest.NewRequest(http.MethodDelete, "/api/users/1", nil)
+	req.SetPathValue("id", fmt.Sprint(last.ID))
+	rec := httptest.NewRecorder()
+	srv.handleDeleteUser(rec, req)
 
-	// Remove admin1 from the DB directly so admin2 is now the last admin.
-	// admin1's token is still valid (JWT not expired), so the middleware lets
-	// the request through.
-	if err := store.Delete(ctx, admin1.ID); err != nil {
-		t.Fatalf("delete admin1 from store: %v", err)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d", rec.Code)
 	}
-
-	tok := adminToken(t, tokens, admin1.ID, admin1.Username)
-	resp := doRequest(t, http.MethodDelete,
-		fmt.Sprintf("%s/api/users/%d", baseURL, admin2.ID), "", tok)
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409, got %d", resp.StatusCode)
-	}
-	assertHTTPErrorCode(t, resp, "last_admin")
+	assertErrorCode(t, rec, "last_admin")
 }
 
 func TestHandleDeleteUser_TwoAdmins204(t *testing.T) {
@@ -536,7 +537,7 @@ func TestHandleDeleteUser_TwoAdmins204(t *testing.T) {
 
 	admin1, _ := store.Create(ctx, "admin1", "pass", auth.RoleAdmin)
 	admin2, _ := store.Create(ctx, "admin2", "pass", auth.RoleAdmin)
-	tok := adminToken(t, tokens, admin1.ID, admin1.Username)
+	tok := sessionToken(t, tokens, admin1)
 
 	resp := doRequest(t, http.MethodDelete,
 		fmt.Sprintf("%s/api/users/%d", baseURL, admin2.ID), "", tok)

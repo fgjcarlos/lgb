@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/fgjcarlos/lgb/internal/auth"
@@ -277,7 +278,24 @@ func (s *Server) handleUpdatePLC(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	var aclErr error
+	if s.aclStore != nil && p.Name != name {
+		// The PLC is already renamed: finish even if the client goes away.
+		var moved int64
+		moved, aclErr = s.aclStore.RenamePLC(context.WithoutCancel(r.Context()), name, p.Name)
+		if aclErr == nil {
+			s.auditACLCascade(r, "acl.update", fmt.Sprintf("plc=%s renamed to %s", name, p.Name), moved)
+		}
+	}
+
 	s.reloadPLCsFromStore(r)
+
+	if aclErr != nil {
+		s.log.Error("could not move ACL rules of renamed PLC", "component", "api", "plc", name, "new_name", p.Name, "err", aclErr)
+		writeAPIError(w, http.StatusInternalServerError, "internal_error",
+			"the PLC was renamed, but its write rules could not be moved; review them on the ACL page")
+		return
+	}
 
 	// Fetch the updated PLC to return the canonical form.
 	stored, err := s.plcStore.Get(r.Context(), p.Name)
@@ -294,6 +312,26 @@ func (s *Server) handleUpdatePLC(w http.ResponseWriter, r *http.Request) {
 // Deletes the PLC, audits, and reloads the manager.
 func (s *Server) handleDeletePLC(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+
+	// Remove the write rules first: if anything fails half way, the PLC is left
+	// without write access instead of leaving rules that a new PLC with the same
+	// name would inherit.
+	if s.aclStore != nil {
+		if _, err := s.plcStore.Get(r.Context(), name); err != nil {
+			if errors.Is(err, plcstore.ErrPLCNotFound) {
+				writeAPIError(w, http.StatusNotFound, "plc_not_found", "PLC not found")
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not get PLC")
+			return
+		}
+		removed, err := s.aclStore.DeleteRulesByPLC(r.Context(), name)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not delete the PLC's write rules")
+			return
+		}
+		s.auditACLCascade(r, "acl.delete", "plc="+name+" deleted", removed)
+	}
 
 	if err := s.plcStore.Delete(r.Context(), name); err != nil {
 		if errors.Is(err, plcstore.ErrPLCNotFound) {
@@ -316,4 +354,16 @@ func (s *Server) handleDeletePLC(w http.ResponseWriter, r *http.Request) {
 	s.reloadPLCsFromStore(r)
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// auditACLCascade records ACL rules changed as a consequence of a PLC change.
+func (s *Server) auditACLCascade(r *http.Request, action, detail string, rules int64) {
+	if s.auditLog == nil || rules == 0 {
+		return
+	}
+	_ = s.auditLog.Log(auth.AuditEvent{
+		Action:   action,
+		Username: actorFromContext(r),
+		Detail:   fmt.Sprintf("%s rules=%d", detail, rules),
+	})
 }

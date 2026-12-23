@@ -65,6 +65,32 @@ describe("Backup", () => {
     expect(fetchMock.mock.calls.some(([p]) => p === "/api/backup/trigger")).toBe(false);
   });
 
+  it("follows a run it did not start until it ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let status = "running";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (path: string) =>
+          path === "/api/backup/status" ? json({ status }) : json({ data: [] }),
+        ),
+      );
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Backup />
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByText("Running")).toBeInTheDocument();
+
+      status = "idle";
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await screen.findByText("Idle")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Trigger backup" })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("after a manual trigger", () => {
     let status: "idle" | "running";
     let fetchMock: ReturnType<typeof vi.fn>;

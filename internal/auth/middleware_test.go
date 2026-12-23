@@ -11,7 +11,7 @@ func TestMiddleware_ValidToken(t *testing.T) {
 	ts := NewTokenService("test-secret-32bytes-long!!", 8*time.Hour)
 	token, _ := ts.Issue(1, "alice", RoleAdmin)
 
-	handler := Middleware(ts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Middleware(ts, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		claims, ok := ClaimsFromContext(r.Context())
 		if !ok {
 			t.Error("expected claims in context")
@@ -35,7 +35,7 @@ func TestMiddleware_ValidToken(t *testing.T) {
 
 func TestMiddleware_MissingToken(t *testing.T) {
 	ts := NewTokenService("test-secret-32bytes-long!!", 8*time.Hour)
-	handler := Middleware(ts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Middleware(ts, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("handler should not be called")
 	}))
 
@@ -50,7 +50,7 @@ func TestMiddleware_MissingToken(t *testing.T) {
 
 func TestMiddleware_InvalidToken(t *testing.T) {
 	ts := NewTokenService("test-secret-32bytes-long!!", 8*time.Hour)
-	handler := Middleware(ts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Middleware(ts, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("handler should not be called")
 	}))
 
@@ -71,7 +71,7 @@ func TestMiddleware_TokenFromQueryParam_Rejected(t *testing.T) {
 	ts := NewTokenService("test-secret-32bytes-long!!", 8*time.Hour)
 	token, _ := ts.Issue(1, "alice", RoleAdmin)
 
-	handler := Middleware(ts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Middleware(ts, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("handler should not be called — query-param token must be rejected")
 	}))
 
@@ -88,7 +88,7 @@ func TestRequireRole_Allowed(t *testing.T) {
 	ts := NewTokenService("test-secret-32bytes-long!!", 8*time.Hour)
 	token, _ := ts.Issue(1, "alice", RoleAdmin)
 
-	handler := Middleware(ts)(RequireRole(RoleAdmin)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Middleware(ts, nil)(RequireRole(RoleAdmin)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})))
 
@@ -106,7 +106,7 @@ func TestRequireRole_Forbidden(t *testing.T) {
 	ts := NewTokenService("test-secret-32bytes-long!!", 8*time.Hour)
 	token, _ := ts.Issue(1, "alice", RoleViewer)
 
-	handler := Middleware(ts)(RequireRole(RoleAdmin)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Middleware(ts, nil)(RequireRole(RoleAdmin)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("handler should not be called")
 	})))
 

@@ -18,7 +18,7 @@ import (
 // All fields are protected by mu.
 type backupStatus struct {
 	mu      sync.Mutex
-	status  string    // "idle" | "running" | "failed"
+	status  string    // outcome of the last run: "idle" | "failed"
 	lastRun time.Time // zero when no backup has ever completed
 	lastErr string
 	restore restoreState
@@ -91,21 +91,31 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	}{Status: "started"})
 }
 
-// handleBackupTrigger starts a backup asynchronously.
+// handleBackupTrigger starts the same backup cycle the scheduler runs (historian
+// snapshot, then every repository) and audits it.
 // POST /api/backup/trigger  (admin only)
 func (s *Server) handleBackupTrigger(w http.ResponseWriter, r *http.Request) {
-	s.bkpStatus.mu.Lock()
-	if s.bkpStatus.status == "running" {
-		s.bkpStatus.mu.Unlock()
+	if s.bkpSch == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "backup is not configured")
+		return
+	}
+	err := s.bkpSch.Trigger(func(err error) { s.recordBackupResult(err, true) })
+	if errors.Is(err, backup.ErrRunning) {
 		writeAPIError(w, http.StatusConflict, "conflict", "a backup is already running")
 		return
 	}
-	s.bkpStatus.status = "running"
-	s.bkpStatus.mu.Unlock()
+	if err != nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+		return
+	}
 
-	go func() {
-		s.recordBackupResult(s.bkpMgr.BackupAll(context.Background(), nil), true)
-	}()
+	if s.auditLog != nil {
+		_ = s.auditLog.Log(auth.AuditEvent{
+			Action:   "backup.trigger",
+			Username: actorFromContext(r),
+			IP:       s.clientAddr(r),
+		})
+	}
 
 	writeJSON(w, http.StatusAccepted, struct {
 		Status string `json:"status"`
@@ -118,9 +128,8 @@ func (s *Server) RecordScheduledBackup(err error) {
 	s.recordBackupResult(err, false)
 }
 
-// recordBackupResult stores a run outcome (backup plus retention). Only the
-// manual run owns the "running" state, so a scheduled result never releases it.
-// last_run advances whenever every backup succeeded, even if retention failed.
+// recordBackupResult stores a run outcome (backup plus retention). last_run
+// advances whenever every backup succeeded, even if retention failed.
 func (s *Server) recordBackupResult(err error, manual bool) {
 	s.bkpStatus.mu.Lock()
 	defer s.bkpStatus.mu.Unlock()
@@ -128,28 +137,30 @@ func (s *Server) recordBackupResult(err error, manual bool) {
 	if err == nil || errors.As(err, &retErr) {
 		s.bkpStatus.lastRun = time.Now()
 	}
+	s.bkpStatus.status = "idle"
 	s.bkpStatus.lastErr = ""
 	if err != nil {
 		s.log.Error("backup run failed", "component", "backup", "manual", manual, "err", err)
+		s.bkpStatus.status = "failed"
 		s.bkpStatus.lastErr = err.Error()
-	}
-	if manual || s.bkpStatus.status != "running" {
-		s.bkpStatus.status = "idle"
-		if err != nil {
-			s.bkpStatus.status = "failed"
-		}
 	}
 }
 
 // handleBackupStatus returns the current backup status.
 // GET /api/backup/status  (admin only)
 func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request) {
+	// Read before the outcome: a run that ends in between still shows as running,
+	// never as the outcome of the run before it.
+	running := s.bkpSch != nil && s.bkpSch.Running()
 	s.bkpStatus.mu.Lock()
 	status := s.bkpStatus.status
 	lastRun := s.bkpStatus.lastRun
 	lastErr := s.bkpStatus.lastErr
 	rs := s.bkpStatus.restore
 	s.bkpStatus.mu.Unlock()
+	if running {
+		status = "running"
+	}
 
 	type restoreResponse struct {
 		Status      string  `json:"status"`

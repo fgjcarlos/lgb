@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -123,6 +124,14 @@ func (m *Manager) CheckAll(ctx context.Context) error {
 	return nil
 }
 
+// Errors returned by Scheduler.Trigger.
+var (
+	ErrRunning = errors.New("a backup is already running")
+	ErrStopped = errors.New("the backup scheduler is stopped")
+)
+
+// Scheduler runs backup cycles (PreBackup, then BackupAll), on a timer and on
+// demand. Cycles never overlap: they share the snapshot directory.
 type Scheduler struct {
 	manager   *Manager
 	paths     []string
@@ -131,25 +140,35 @@ type Scheduler struct {
 	// OnResult, when set, receives the outcome of every scheduled run.
 	OnResult func(err error)
 
-	done chan struct{}
+	mu      sync.Mutex
+	ctx     context.Context // set by Start; bounds the runs started by Trigger
+	running bool
+	stopped bool
+	wg      sync.WaitGroup
 }
 
 func NewScheduler(manager *Manager, paths []string, every time.Duration) *Scheduler {
-	return &Scheduler{manager: manager, paths: paths, Every: every}
+	return &Scheduler{manager: manager, paths: paths, Every: every, ctx: context.Background()}
 }
 
 func (s *Scheduler) Start(ctx context.Context) {
-	s.done = make(chan struct{})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ctx = ctx
+	s.wg.Add(1)
 	go func() {
-		defer close(s.done)
+		defer s.wg.Done()
 		_ = s.run(ctx)
 	}()
 }
 
+// Stop rejects new runs and waits for the current one, which ends early when the
+// Start context is cancelled.
 func (s *Scheduler) Stop() error {
-	if s.done != nil {
-		<-s.done
-	}
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+	s.wg.Wait()
 	return nil
 }
 
@@ -164,24 +183,63 @@ func (s *Scheduler) run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			err := s.runOnce(ctx)
-			// A run cut short by shutdown is not a backup failure.
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if _, err := s.begin(); err != nil {
+				continue // the run in progress stands in for this one
 			}
-			if s.OnResult != nil {
+			err := s.cycle(ctx)
+			// A run cut short by shutdown is not a backup failure.
+			if ctx.Err() == nil && s.OnResult != nil {
 				s.OnResult(err)
 			}
+			s.end()
 		}
 	}
 }
 
-// RunOnce executes a single backup cycle (PreBackup + BackupAll).
-func (s *Scheduler) RunOnce(ctx context.Context) error {
-	return s.runOnce(ctx)
+// Trigger starts a cycle in the background and passes its outcome to done.
+// It returns ErrRunning, without starting one, while another is in progress.
+func (s *Scheduler) Trigger(done func(err error)) error {
+	ctx, err := s.begin()
+	if err != nil {
+		return err
+	}
+	go func() {
+		defer s.end()
+		done(s.cycle(ctx))
+	}()
+	return nil
 }
 
-func (s *Scheduler) runOnce(ctx context.Context) error {
+// Running reports whether a cycle, scheduled or triggered, is in progress.
+func (s *Scheduler) Running() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
+// begin claims the single run slot; every success must be paired with end.
+func (s *Scheduler) begin() (context.Context, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return nil, ErrStopped
+	}
+	if s.running {
+		return nil, ErrRunning
+	}
+	s.running = true
+	s.wg.Add(1)
+	return s.ctx, nil
+}
+
+func (s *Scheduler) end() {
+	s.mu.Lock()
+	s.running = false
+	s.mu.Unlock()
+	s.wg.Done()
+}
+
+func (s *Scheduler) cycle(ctx context.Context) error {
 	if s.PreBackup != nil {
 		if err := s.PreBackup(ctx); err != nil {
 			return fmt.Errorf("pre-backup hook: %w", err)

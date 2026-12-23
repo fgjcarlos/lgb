@@ -88,7 +88,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.loginLimiter.resetUser(req.Username)
 
-	token, err := s.authTokens.Issue(user.ID, user.Username, user.Role)
+	token, err := s.authTokens.IssueFor(user)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not issue token")
 		return
@@ -179,31 +179,18 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	claims, err := s.authTokens.Validate(rawToken)
+	// The live check picks up the current name and role of the user.
+	claims, err := s.authTokens.Authenticate(r.Context(), s.userStore, rawToken)
+	if errors.Is(err, auth.ErrTokenInvalid) || errors.Is(err, auth.ErrTokenExpired) {
+		writeAPIError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+		return
+	}
 	if err != nil {
-		writeAPIError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired token")
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not verify session")
 		return
 	}
 
-	// DB revalidation: ensure the user still exists and pick up current role.
-	// Guard: skip if userStore is not wired (partial/test configuration).
-	issueUsername := claims.Username
-	issueRole := claims.Role
-	if s.userStore != nil {
-		user, err := s.userStore.GetByID(r.Context(), claims.UserID)
-		if err != nil {
-			if errors.Is(err, auth.ErrUserNotFound) {
-				writeAPIError(w, http.StatusUnauthorized, "unauthorized", "user no longer exists")
-				return
-			}
-			writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not revalidate user")
-			return
-		}
-		issueUsername = user.Username
-		issueRole = user.Role
-	}
-
-	newToken, err := s.authTokens.Issue(claims.UserID, issueUsername, issueRole)
+	newToken, err := s.authTokens.Reissue(claims)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not issue token")
 		return

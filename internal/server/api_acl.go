@@ -51,7 +51,7 @@ func (s *Server) registerACLRoutes(mux *http.ServeMux) {
 
 	if s.authTokens != nil {
 		adminMWs := []func(http.Handler) http.Handler{
-			authMiddleware(s.authTokens),
+			s.authMiddleware(),
 			auth.RequireRole(auth.RoleAdmin),
 		}
 		mux.Handle("GET /api/acl/rules",

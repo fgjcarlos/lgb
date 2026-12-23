@@ -4,8 +4,10 @@ package plc_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,69 +21,69 @@ import (
 // Integration tests bind to this port — only one test suite may run at a time.
 const cipServerAddr = "127.0.0.1:44818"
 
-// startRealCIPSim starts a full gologix CIP server (TCP + router) in-process.
-// It uses gologix.Server.Serve() which binds to the EtherNet/IP port (44818).
-// It blocks until the port is available, then runs until t.Cleanup fires.
+var realCIPSim struct {
+	once sync.Once
+	err  error
+}
+
+// startRealCIPSim returns the host of a full gologix CIP server (TCP + router)
+// running in-process on the EtherNet/IP port (44818).
+//
+// All tests share one server, which lives until the test binary exits: gologix
+// has no way to stop it, and closing its listeners leaves its accept loops
+// spinning on the error. Tests that write a tag must restore it.
 //
 // All gologix integration tests MUST call this function rather than the
 // lightweight TCP stub in testutil.StartPLCSim.
 func startRealCIPSim(t testing.TB) string {
 	t.Helper()
-
-	// Verify the port is reachable before we try to bind.
-	// If something else holds 44818, skip rather than fail.
-	ln, err := net.Listen("tcp", cipServerAddr)
-	if err != nil {
-		t.Skipf("startRealCIPSim: port %s not available: %v — run tests on a clean machine", cipServerAddr, err)
+	realCIPSim.once.Do(func() { realCIPSim.err = serveRealCIPSim() })
+	if realCIPSim.err != nil {
+		testutil.ServiceUnavailable(t, "CIP simulator on %s: %v", cipServerAddr, realCIPSim.err)
 	}
-	ln.Close() // Release the probe listener; gologix.Serve will rebind.
-
-	provider := testutil.NewPLCSimProvider()
-	router := gologix.NewRouter()
-
-	path, err := gologix.ParsePath("1,0")
-	if err != nil {
-		t.Fatalf("startRealCIPSim: ParsePath: %v", err)
-	}
-	router.Handle(path.Bytes(), provider)
-
-	srv := gologix.NewServer(router)
-
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		// Serve binds 0.0.0.0:44818 (TCP) and 0.0.0.0:2222 (UDP) internally.
-		// The error on clean shutdown (listener closed) is ignored.
-		_ = srv.Serve()
-	}()
-
-	// Wait for the server to accept connections.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		c, dialErr := net.DialTimeout("tcp", cipServerAddr, 100*time.Millisecond)
-		if dialErr == nil {
-			c.Close()
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	t.Cleanup(func() {
-		if srv.TCPListener != nil {
-			srv.TCPListener.Close()
-		}
-		if srv.UDPListener != nil {
-			srv.UDPListener.Close()
-		}
-		select {
-		case <-stopped:
-		case <-time.After(2 * time.Second):
-		}
-	})
-
 	// gologix.NewClient appends the default EtherNet/IP port, so hand out the host only.
 	return "127.0.0.1"
 }
+
+func serveRealCIPSim() error {
+	// Fail now if something else holds the port; gologix.Serve will rebind it.
+	ln, err := net.Listen("tcp", cipServerAddr)
+	if err != nil {
+		return err
+	}
+	_ = ln.Close()
+
+	path, err := gologix.ParsePath("1,0")
+	if err != nil {
+		return err
+	}
+	router := gologix.NewRouter()
+	router.Handle(path.Bytes(), testutil.NewPLCSimProvider())
+
+	// Serve binds 0.0.0.0:44818 (TCP) and 0.0.0.0:2222 (UDP), and returns only on error.
+	served := make(chan error, 1)
+	go func() { served <- gologix.NewServer(router).Serve() }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case err := <-served:
+			return err
+		case <-time.After(20 * time.Millisecond):
+		}
+		c, err := net.DialTimeout("tcp", cipServerAddr, 100*time.Millisecond)
+		if err == nil {
+			return c.Close()
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
+// simSocketTimeout is also how long Close takes against the simulator, which
+// never answers the CIP Forward Close request. A real controller does.
+const simSocketTimeout = time.Second
 
 // newIntegrationDriver creates a Driver pointing at the given CIP server address.
 func newIntegrationDriver(t *testing.T, addr string) plc.Driver {
@@ -90,7 +92,7 @@ func newIntegrationDriver(t *testing.T, addr string) plc.Driver {
 		Name:          "sim",
 		Address:       addr,
 		Slot:          0,
-		SocketTimeout: "5s",
+		SocketTimeout: simSocketTimeout.String(),
 		ScanRate:      "1s",
 	}
 	return plc.NewDriver(cfg)
@@ -154,7 +156,12 @@ func TestIntegration_WriteTag(t *testing.T) {
 	}
 	defer d.Close()
 
-	// Write a new value.
+	// Write a new value; the simulator is shared, so put the old one back.
+	defer func() {
+		if err := d.WriteTag("SimFloat", float32(3.14)); err != nil {
+			t.Errorf("restore SimFloat: %v", err)
+		}
+	}()
 	want := float32(9.9)
 	if err := d.WriteTag("SimFloat", want); err != nil {
 		t.Fatalf("WriteTag SimFloat: %v", err)
@@ -174,7 +181,12 @@ func TestIntegration_WriteTag(t *testing.T) {
 // the driver issues, so tests can assert round-trips per scan.
 type countingClient struct {
 	*gologix.Client
-	reads, lists int
+	connects, reads, lists int
+}
+
+func (c *countingClient) Connect() error {
+	c.connects++
+	return c.Client.Connect()
 }
 
 func (c *countingClient) Read(tag string, data any) error {
@@ -193,6 +205,7 @@ func newCountingDriver(t testing.TB, addr string) (plc.Driver, *countingClient) 
 	t.Helper()
 	c := gologix.NewClient(addr)
 	c.AutoConnect = false
+	c.SocketTimeout = simSocketTimeout
 	path, err := gologix.ParsePath("1,0")
 	if err != nil {
 		t.Fatalf("ParsePath: %v", err)
@@ -282,32 +295,35 @@ func BenchmarkIntegration_ReadMulti(b *testing.B) {
 	})
 }
 
-// TestIntegration_ConnectRetry verifies that Connect retries when the server
-// is temporarily unavailable and eventually exhausts retries with an error.
+// TestIntegration_ConnectRetry verifies that Connect retries a refused
+// connection and gives up after MaxAttempts.
 func TestIntegration_ConnectRetry(t *testing.T) {
-	// Point at a port that has no listener — should retry and fail.
-	cfg := config.PLC{
-		Name:          "sim-retry",
-		Address:       "127.0.0.1:19999", // nothing listening here
-		Slot:          0,
-		SocketTimeout: "500ms",
-		ScanRate:      "1s",
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	d := plc.NewDriver(cfg,
-		plc.WithRetryInitial(100*time.Millisecond),
-		plc.WithRetryMax(300*time.Millisecond),
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close() // nothing listens here any more
+
+	c := gologix.NewClient("127.0.0.1")
+	c.AutoConnect = false
+	c.Controller.Port = uint(port)
+	cc := &countingClient{Client: c}
+	d := plc.NewDriverWithClient(config.PLC{Name: "sim-retry", Address: "127.0.0.1"}, cc,
+		plc.WithRetryInitial(10*time.Millisecond),
+		plc.WithRetryMax(30*time.Millisecond),
 		plc.WithMaxAttempts(3),
 	)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	// Connect should exhaust retries and return a non-nil error.
-	err := d.Connect(ctx)
-	if err == nil {
-		t.Error("Connect to closed port should fail, got nil")
+	err = d.Connect(ctx)
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Errorf("Connect: err = %v; want connection refused", err)
 	}
-	t.Logf("Connect retry exhausted as expected: %v", err)
+	if cc.connects != 3 {
+		t.Errorf("connection attempts = %d; want 3", cc.connects)
+	}
 }
 
 // TestIntegration_ConcurrentReads verifies that 10 goroutines can call ReadTag

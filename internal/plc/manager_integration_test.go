@@ -17,8 +17,38 @@ import (
 // gologix_integration_test.go) binds port 44818 — only one test binary may
 // run these tests at a time.
 
+// waitConnected waits until the manager holds a connected driver for name.
+func waitConnected(t *testing.T, mgr *plc.Manager, name string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if d, ok := mgr.Driver(name); ok && d.Connected() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("PLC %q did not connect within 5s", name)
+}
+
+// stopInTime fails when Stop hangs. Closing the driver takes up to
+// simSocketTimeout, so allow for that plus a scan in progress.
+func stopInTime(t *testing.T, mgr *plc.Manager) {
+	t.Helper()
+	const limit = 4 * simSocketTimeout
+	done := make(chan error, 1)
+	go func() { done <- mgr.Stop() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(limit):
+		t.Fatalf("Stop() did not return within %v — goroutine leak suspected", limit)
+	}
+}
+
 // TestIntegration_ManagerStartStop verifies that Manager.Start connects to the
-// plcsim and Manager.Stop returns within 2 seconds without goroutine leaks.
+// plcsim and Manager.Stop returns without hanging.
 func TestIntegration_ManagerStartStop(t *testing.T) {
 	addr := startRealCIPSim(t)
 
@@ -28,7 +58,7 @@ func TestIntegration_ManagerStartStop(t *testing.T) {
 				Name:          "sim",
 				Address:       addr,
 				Slot:          0,
-				SocketTimeout: "5s",
+				SocketTimeout: simSocketTimeout.String(),
 				ScanRate:      "200ms",
 			},
 		},
@@ -43,33 +73,8 @@ func TestIntegration_ManagerStartStop(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	// Wait for the goroutine to connect.
-	time.Sleep(500 * time.Millisecond)
-
-	// Verify driver is accessible and connected.
-	d, ok := mgr.Driver("sim")
-	if !ok {
-		t.Fatal("Driver(\"sim\") returned ok=false")
-	}
-	if !d.Connected() {
-		t.Error("Driver not connected after 500ms")
-	}
-
-	// Stop must return within 2 seconds.
-	done := make(chan error, 1)
-	go func() { done <- mgr.Stop() }()
-
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Stop: %v", err)
-		}
-	case <-timer.C:
-		t.Fatal("Stop() did not return within 2s — goroutine leak suspected")
-	}
+	waitConnected(t, mgr, "sim")
+	stopInTime(t, mgr)
 }
 
 // TestIntegration_ManagerReload verifies that Reload with a new PLC name
@@ -87,7 +92,7 @@ func TestIntegration_ManagerReload(t *testing.T) {
 				Name:          "plc-a",
 				Address:       addr,
 				Slot:          0,
-				SocketTimeout: "5s",
+				SocketTimeout: simSocketTimeout.String(),
 				ScanRate:      "200ms",
 			},
 		},
@@ -101,16 +106,7 @@ func TestIntegration_ManagerReload(t *testing.T) {
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	time.Sleep(500 * time.Millisecond)
-
-	// Verify original driver is connected.
-	origDriver, ok := mgr.Driver("plc-a")
-	if !ok {
-		t.Fatal("Driver(\"plc-a\") not found before Reload")
-	}
-	if !origDriver.Connected() {
-		t.Error("original driver not connected before Reload")
-	}
+	waitConnected(t, mgr, "plc-a")
 
 	// Reload: replace plc-a with plc-a-new (same physical sim for simplicity).
 	cfgB := &config.Config{
@@ -119,7 +115,7 @@ func TestIntegration_ManagerReload(t *testing.T) {
 				Name:          "plc-a-new",
 				Address:       addr,
 				Slot:          0,
-				SocketTimeout: "5s",
+				SocketTimeout: simSocketTimeout.String(),
 				ScanRate:      "200ms",
 			},
 		},
@@ -128,26 +124,13 @@ func TestIntegration_ManagerReload(t *testing.T) {
 	if err := mgr.Reload(ctx, cfgB); err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	// Old driver should no longer be in the manager.
-	_, stillThere := mgr.Driver("plc-a")
-	if stillThere {
+	// The old driver is gone; the new one is registered and connects.
+	if _, stillThere := mgr.Driver("plc-a"); stillThere {
 		t.Error("old plc-a driver still present after Reload")
 	}
-
-	// New driver should be registered and connected.
-	newDriver, ok := mgr.Driver("plc-a-new")
-	if !ok {
-		t.Fatal("new plc-a-new driver not found after Reload")
-	}
-	if !newDriver.Connected() {
-		t.Error("new driver not connected after Reload")
-	}
-
-	if err := mgr.Stop(); err != nil {
-		t.Fatalf("Stop after Reload: %v", err)
-	}
+	waitConnected(t, mgr, "plc-a-new")
+	stopInTime(t, mgr)
 }
 
 // TestIntegration_ManagerPLCRemoval verifies that when a PLC is removed via
@@ -161,14 +144,14 @@ func TestIntegration_ManagerPLCRemoval(t *testing.T) {
 				Name:          "plc-a",
 				Address:       addr,
 				Slot:          0,
-				SocketTimeout: "5s",
+				SocketTimeout: simSocketTimeout.String(),
 				ScanRate:      "200ms",
 			},
 			{
 				Name:          "plc-b",
 				Address:       addr,
 				Slot:          0,
-				SocketTimeout: "5s",
+				SocketTimeout: simSocketTimeout.String(),
 				ScanRate:      "200ms",
 			},
 		},
@@ -182,14 +165,9 @@ func TestIntegration_ManagerPLCRemoval(t *testing.T) {
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	time.Sleep(500 * time.Millisecond)
-
-	// Both PLCs should be registered.
-	_, okA := mgr.Driver("plc-a")
-	_, okB := mgr.Driver("plc-b")
-	if !okA || !okB {
-		t.Fatal("both plc-a and plc-b should be registered after Start")
-	}
+	waitConnected(t, mgr, "plc-a")
+	waitConnected(t, mgr, "plc-b")
+	keptDriver, _ := mgr.Driver("plc-a")
 
 	// Reload with only plc-a (remove plc-b).
 	cfgNoB := &config.Config{
@@ -198,7 +176,7 @@ func TestIntegration_ManagerPLCRemoval(t *testing.T) {
 				Name:          "plc-a",
 				Address:       addr,
 				Slot:          0,
-				SocketTimeout: "5s",
+				SocketTimeout: simSocketTimeout.String(),
 				ScanRate:      "200ms",
 			},
 		},
@@ -207,36 +185,13 @@ func TestIntegration_ManagerPLCRemoval(t *testing.T) {
 	if err := mgr.Reload(ctx, cfgNoB); err != nil {
 		t.Fatalf("Reload (remove plc-b): %v", err)
 	}
-	time.Sleep(300 * time.Millisecond)
 
-	// plc-b should be gone.
-	_, okBAfter := mgr.Driver("plc-b")
-	if okBAfter {
+	if _, ok := mgr.Driver("plc-b"); ok {
 		t.Error("plc-b driver still present after Reload that removed it")
 	}
-
-	// plc-a should still be running.
-	dA, okAAfter := mgr.Driver("plc-a")
-	if !okAAfter {
-		t.Fatal("plc-a driver missing after Reload")
+	// plc-a keeps running on the same connection.
+	if d, ok := mgr.Driver("plc-a"); !ok || d != keptDriver || !d.Connected() {
+		t.Error("plc-a was dropped or restarted by a Reload that did not change it")
 	}
-	if !dA.Connected() {
-		t.Error("plc-a driver not connected after Reload")
-	}
-
-	// Stop cleanly — must return within 2 seconds.
-	done := make(chan error, 1)
-	go func() { done <- mgr.Stop() }()
-
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Stop: %v", err)
-		}
-	case <-timer.C:
-		t.Fatal("Stop() did not return within 2s after PLC removal")
-	}
+	stopInTime(t, mgr)
 }

@@ -3,9 +3,9 @@
 // Package e2e contains end-to-end tests for the LGB gateway binary.
 //
 // These tests spawn the pre-built binary and assert exit codes and output shapes.
-// They require that `make build` has been run first.
+// `make test-e2e` builds it first; LGB_BIN points them at another binary.
 //
-// Run with: go test -tags=e2e ./cmd/lgb/e2e/...
+// Run with: make test-e2e
 //
 // Requirements: MVP-FND-1.2–1.6. Design: §17.
 package e2e
@@ -43,7 +43,7 @@ func sampleYAML(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("cannot resolve repo root: %v", err)
 	}
-	return filepath.Join(root, "cmd", "lgb", "testdata", "sample.yaml")
+	return filepath.Join(root, "cmd", "lgb", "cmd", "testdata", "sample.yaml")
 }
 
 // TestE2E_VersionJSON verifies `lgb version --json` emits valid JSON + exit 0.

@@ -16,8 +16,11 @@ run:
   # Match the build tag used by `go vet`/`go test` in CI so typecheck does not
   # fail on embed.go (//go:embed all:frontend/dist) when frontend/dist is absent.
   # The guard will be removed before archive (see MVP-FND-1.10).
+  # integration and e2e: lint those tests too.
   build-tags:
     - no_embed
+    - integration
+    - e2e
 linters:
   default: none
   enable:

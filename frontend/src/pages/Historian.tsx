@@ -4,6 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {
   CartesianGrid,
+  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -34,6 +35,7 @@ import {
   useHistorianQuery,
   useHistorianRetention,
   type HistorianQueryParams,
+  type HistorianSample,
 } from "@/hooks/useApi";
 import { ApiError } from "@/lib/api";
 
@@ -67,6 +69,33 @@ function toIsoOrUndef(local: string | undefined): string | undefined {
   return d.toISOString();
 }
 
+// One line per PLC, up to the number of --chart-N colours in index.css.
+const MAX_CHART_PLCS = 8;
+
+interface ChartPoint {
+  t: number;
+  values: Record<string, number>;
+}
+
+// Groups numeric samples (already in time order) into one point per timestamp.
+export function toChart(rows: HistorianSample[]) {
+  const points: ChartPoint[] = [];
+  const plcs = new Set<string>();
+  for (const row of rows) {
+    const value = toNumeric(row.value);
+    if (value === null) continue;
+    plcs.add(row.plc_name);
+    const t = new Date(row.timestamp).getTime();
+    let point = points[points.length - 1];
+    if (!point || point.t !== t || row.plc_name in point.values) {
+      point = { t, values: {} };
+      points.push(point);
+    }
+    point.values[row.plc_name] = value;
+  }
+  return { points, plcs: [...plcs].sort() };
+}
+
 export function Historian() {
   const [params, setParams] = useState<HistorianQueryParams | null>(null);
 
@@ -95,14 +124,10 @@ export function Historian() {
   const endpointUnavailable =
     query.error instanceof ApiError && query.error.status === 503;
 
-  const chartPoints =
-    query.data?.data
-      .map((row) => {
-        const numeric = toNumeric(row.value);
-        if (numeric === null) return null;
-        return { t: new Date(row.timestamp).getTime(), value: numeric };
-      })
-      .filter((p): p is { t: number; value: number } => p !== null) ?? [];
+  const samples = query.data?.data ?? [];
+  const chart = toChart(samples);
+  const limitReached =
+    query.data !== undefined && samples.length >= query.data.pagination.limit;
 
   return (
     <div className="space-y-6">
@@ -117,8 +142,9 @@ export function Historian() {
         <CardHeader>
           <CardTitle>Query</CardTitle>
           <CardDescription>
-            Tag is required. From / to default to all-time when blank and are
-            in your browser&apos;s time zone ({LOCAL_TZ}); they are sent to the
+            Tag is required. A blank PLC means every PLC, and blank from / to
+            mean all-time. Without a from date, the newest samples are shown
+            when there are more than the limit. Dates are in your browser&apos;s time zone ({LOCAL_TZ}); they are sent to the
             gateway as UTC.
           </CardDescription>
         </CardHeader>
@@ -182,7 +208,11 @@ export function Historian() {
             <CardTitle>Results</CardTitle>
             <CardDescription>
               {query.data
-                ? `${query.data.data.length} sample${query.data.data.length === 1 ? "" : "s"}`
+                ? `${samples.length} sample${samples.length === 1 ? "" : "s"}${
+                    limitReached
+                      ? ` (limit reached: the ${params.from ? "oldest" : "newest"} in the range)`
+                      : ""
+                  }`
                 : "Running…"}
             </CardDescription>
           </CardHeader>
@@ -199,10 +229,10 @@ export function Historian() {
               </p>
             ) : (
               <>
-                {chartPoints.length > 0 && (
+                {chart.points.length > 0 && (
                   <div className="h-64">
                     <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={chartPoints}>
+                      <LineChart data={chart.points}>
                         <CartesianGrid strokeDasharray="3 3" />
                         <XAxis
                           dataKey="t"
@@ -217,19 +247,38 @@ export function Historian() {
                           labelFormatter={(t) =>
                             new Date(t).toLocaleString()
                           }
-                          formatter={(v) => [String(v), "value"]}
+                          formatter={(v, name) => [String(v), name]}
                         />
-                        <Line
-                          type="monotone"
-                          dataKey="value"
-                          stroke="hsl(var(--primary))"
-                          strokeWidth={2}
-                          dot={false}
-                          isAnimationActive={false}
-                        />
+                        {chart.plcs.length > 1 && (
+                          <Legend
+                            formatter={(name) => (
+                              <span className="text-foreground">{name}</span>
+                            )}
+                          />
+                        )}
+                        {chart.plcs.slice(0, MAX_CHART_PLCS).map((plc, i) => (
+                          <Line
+                            key={plc}
+                            type="monotone"
+                            name={plc}
+                            dataKey={(p: ChartPoint) => p.values[plc]}
+                            stroke={`var(--chart-${i + 1})`}
+                            strokeWidth={2}
+                            dot={false}
+                            connectNulls
+                            isAnimationActive={false}
+                          />
+                        ))}
                       </LineChart>
                     </ResponsiveContainer>
                   </div>
+                )}
+                {chart.plcs.length > MAX_CHART_PLCS && (
+                  <p className="text-sm text-muted-foreground">
+                    The chart shows the first {MAX_CHART_PLCS} of{" "}
+                    {chart.plcs.length} PLCs. Enter a PLC to chart another one;
+                    the table has them all.
+                  </p>
                 )}
                 <Table>
                   <TableHeader>

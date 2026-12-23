@@ -19,7 +19,8 @@ type sampleResponse struct {
 
 // handleHistorianQuery serves GET /api/historian/query.
 // Required query params: tag
-// Optional query params: plc, from (RFC3339), to (RFC3339), limit (1–1000, default 100)
+// Optional query params: plc (default all), from and to (RFC3339, default
+// unbounded), limit (1–1000, default 100). Without from, the newest samples win.
 func (s *Server) handleHistorianQuery(w http.ResponseWriter, r *http.Request) {
 	if s.histStore == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "historian not configured")

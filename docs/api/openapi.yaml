@@ -782,10 +782,14 @@ paths:
   /api/historian/query:
     get:
       summary: Query stored historian samples
-      description: Requires viewer role or higher. Returns up to `limit` samples in ascending timestamp order.
+      description: >
+        Requires viewer role or higher. Returns up to `limit` samples in ascending
+        timestamp order. When more samples match, `from` selects the oldest ones
+        starting there; without `from`, the newest ones are returned.
       parameters:
         - name: plc
           in: query
+          description: PLC name. Every PLC when omitted.
           schema:
             type: string
         - name: tag
@@ -795,13 +799,13 @@ paths:
             type: string
         - name: from
           in: query
-          description: Inclusive lower bound (RFC3339).
+          description: Inclusive lower bound (RFC3339). Unbounded when omitted.
           schema:
             type: string
             format: date-time
         - name: to
           in: query
-          description: Inclusive upper bound (RFC3339).
+          description: Inclusive upper bound (RFC3339). Unbounded when omitted.
           schema:
             type: string
             format: date-time

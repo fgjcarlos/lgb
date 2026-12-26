@@ -43,6 +43,13 @@ services:
         bind:
           create_host_path: false
     networks: [backend]
+    healthcheck:
+      # The image has no shell: the binary checks itself.
+      test: [CMD, /usr/local/bin/lgb, status, --config, /etc/lgb/lgb.yaml]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
   mosquitto:
     image: docker.io/library/eclipse-mosquitto@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4

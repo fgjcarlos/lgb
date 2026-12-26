@@ -1,7 +1,7 @@
 # ADR-0010: OPC UA write trust model — per-tag opt-in, not session identity
 
 **Date**: 2026-11-10
-**Status**: Proposed
+**Status**: Accepted
 
 ## Decision
 
@@ -72,4 +72,4 @@ audit event records `source=opcua` with an empty actor, exactly like DCMD.
 - Issue #58 — `feat(opcua): wire OPC UA write surface through the write guard`
 - ADR-0005 — OPC UA library (`gopcua/opcua` v0.8.0)
 - `openspec/specs/tag-write-acl/spec.md` — the shared enforcement core and its audit contract
-- `openspec/changes/opcua-write-surface/` — proposal, design and spec deltas
+- `openspec/changes/archive/2026-12-26-opcua-write-surface/` — proposal, design and spec deltas

@@ -1,0 +1,46 @@
+# Example Prometheus alerts for LGB. They assume job_name "lgb" in the scrape
+# configuration. Adjust the thresholds to your scan rates.
+groups:
+  - name: lgb
+    rules:
+      - alert: LGBDown
+        expr: up{job="lgb"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "LGB on {{ $labels.instance }} does not answer"
+
+      - alert: LGBPLCDisconnected
+        expr: lgb_plc_connected == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PLC {{ $labels.plc }} is disconnected"
+
+      # Must be longer than the slowest scan_rate.
+      - alert: LGBScansStopped
+        expr: lgb_plc_connected == 1 and time() - lgb_plc_last_scan_timestamp_seconds > 300
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PLC {{ $labels.plc }} is connected but has not been scanned for 5 minutes"
+
+      - alert: LGBReadErrorsRising
+        expr: increase(lgb_plc_read_errors_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tag reads of PLC {{ $labels.plc }} keep failing"
+
+      # The metric exists only when MQTT is configured.
+      - alert: LGBBrokerDisconnected
+        expr: lgb_mqtt_connected == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "LGB on {{ $labels.instance }} is disconnected from the MQTT broker"

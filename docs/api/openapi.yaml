@@ -1,7 +1,9 @@
 openapi: 3.0.3
 info:
   title: LGB Gateway API
-  version: 0.6.0
+  # Version of the API contract, not of the gateway release: raise it when the
+  # contract changes.
+  version: 0.7.0
   description: |
     REST and realtime API surface for the LGB industrial IoT gateway.
 
@@ -727,6 +729,41 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+
+  /readyz:
+    get:
+      summary: Whether the gateway is ready
+      description: >-
+        Checks that the databases answer. PLC and MQTT broker outages do not
+        count, because the gateway recovers from them on its own.
+      responses:
+        "200":
+          description: Every database answers, or is busy with a backup.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+        "503":
+          description: At least one database does not answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, failed]
+                properties:
+                  status:
+                    type: string
+                    enum: [unavailable]
+                  failed:
+                    type: array
+                    items:
+                      type: string
+                      enum: [historian, plcs, acl, users]
 
   /metrics:
     get:

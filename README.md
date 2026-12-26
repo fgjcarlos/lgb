@@ -208,14 +208,21 @@ openssl rand -hex 32
 ### Checking the configuration
 
 `lgb config validate --config lgb.yaml` reports invalid values, and warns about
-settings LGB does not know, such as a misspelled name. The gateway logs the
-same warning when it starts. Changes to the file need a restart; PLCs are
+settings LGB does not know, such as a misspelled name. `lgb server` makes the
+same checks: it does not start with an invalid value, and logs the unknown
+settings. Changes to the file need a restart; PLCs are
 managed from the web UI and the API after the first start.
 
 ### Monitoring
 
 `lgb status --config lgb.yaml` asks the gateway on the same machine for its
 health. It prints `{"status":"ok",...}`, or `"down"` with exit code 1.
+
+`/health` answers 200 while the process runs. `/readyz` also checks the
+databases: it answers 503 with the ones that fail, such as
+`{"status":"unavailable","failed":["users"]}`. A PLC or broker outage does not
+make the gateway unready, because it recovers without a restart; watch those in
+`/metrics`. A database busy with a backup counts as ready.
 
 `/metrics` serves Prometheus metrics: PLC connections, scans, reads, writes and
 errors, and the MQTT connection. It stays closed until you set
@@ -231,6 +238,8 @@ scrape_configs:
     static_configs:
       - targets: ["lgb.example:8443"]
 ```
+
+[`examples/prometheus`](examples/prometheus) has example alerts.
 
 ### MQTT broker security
 

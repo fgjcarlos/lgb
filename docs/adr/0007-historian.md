@@ -1,7 +1,7 @@
 # ADR-0007: Historian — `modernc.org/sqlite` v1.50.1 (pure-Go)
 
 **Date**: 2026-05-23
-**Status**: Proposed
+**Status**: Accepted
 
 ## Decision
 

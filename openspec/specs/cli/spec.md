@@ -78,6 +78,7 @@ When no ldflags are injected (development build), the fields MUST fall back to `
 The `server` subcommand MUST start the gateway. It MUST read the config file specified by `--config`. It MUST bind to the address from `server.httpAddr` in config. It MUST expose `/health` (returns `{"status":"ok"}`) and `/metrics` (see MVP-FND-1.8). It MUST log the listening address at INFO level on startup. It MUST support graceful shutdown on SIGTERM and SIGINT with a configurable drain deadline (default 10 s). Exit code MUST be 0 on clean shutdown; 1 on startup error.
 
 The `server` subcommand MUST NOT start if `auth.jwtSecret` resolves to an empty string after config + env overlay.
+It MUST also run `Config.Validate()` and, before touching the data directory or opening a listener, exit 1 printing every violation to stderr (#168).
 
 #### Scenario: Server starts successfully
 

@@ -75,6 +75,44 @@ func TestValidatePLC(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name:    "empty name",
+			plc:     config.PLC{Name: "", Address: "10.0.0.1"},
+			wantErr: true,
+			contain: "name: must not be empty",
+		},
+		{
+			name:    "blank name",
+			plc:     config.PLC{Name: " ", Address: "10.0.0.1"},
+			wantErr: true,
+			contain: "name: must not be empty",
+		},
+		{
+			name:    "name with a slash",
+			plc:     config.PLC{Name: "a/b", Address: "10.0.0.1"},
+			wantErr: true,
+			contain: `name: "a/b"`,
+		},
+		{
+			name:    "name with a plus",
+			plc:     config.PLC{Name: "a+b", Address: "10.0.0.1"},
+			wantErr: true,
+			contain: `name: "a+b"`,
+		},
+		{
+			name:    "name with a hash",
+			plc:     config.PLC{Name: "a#b", Address: "10.0.0.1"},
+			wantErr: true,
+			contain: `name: "a#b"`,
+		},
+		{
+			name: "repeated tag",
+			plc: config.PLC{Name: "p1", Address: "10.0.0.1", Tags: []config.TagDef{
+				validTag, {Name: "Other", Type: "Int32"}, validTag,
+			}},
+			wantErr: true,
+			contain: `tags[2].name: "Motor.Speed" is repeated`,
+		},
+		{
 			name: "empty tag name",
 			plc: config.PLC{Name: "p1", Address: "10.0.0.1", Tags: []config.TagDef{
 				{Name: "", Type: "Float"},

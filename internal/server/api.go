@@ -59,143 +59,70 @@ func withMiddleware(h http.Handler, mws ...func(http.Handler) http.Handler) http
 	return h
 }
 
-func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
-	if s.authTokens != nil {
-		mux.Handle("GET /api/tags/current",
-			withMiddleware(http.HandlerFunc(s.handleCurrentTags), s.authMiddleware()))
-	} else {
-		mux.HandleFunc("GET /api/tags/current", s.handleCurrentTags)
+// viewerUp lists every role: RequireRole is an exact-match allowlist, not a
+// minimum rank.
+var viewerUp = []auth.Role{auth.RoleViewer, auth.RoleOperator, auth.RoleAdmin}
+
+// handle registers a route that needs a live session and, when roles are given,
+// one of them. Without authentication (tests only) the route is open.
+func (s *Server) handle(mux *http.ServeMux, pattern string, h http.HandlerFunc, roles ...auth.Role) {
+	if s.authTokens == nil {
+		mux.HandleFunc(pattern, h)
+		return
 	}
+	mws := []func(http.Handler) http.Handler{s.authMiddleware()}
+	if len(roles) > 0 {
+		mws = append(mws, auth.RequireRole(roles...))
+	}
+	mux.Handle(pattern, withMiddleware(h, mws...))
+}
+
+func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
+	// Public: login, and the WebSocket, which authenticates with its first frame.
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("GET /api/ws/tags", s.handleTagsWebSocket)
 
-	// Auth endpoints — login is public; refresh, logout and me require a valid token.
-	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
-	if s.authTokens != nil {
-		mux.Handle("POST /api/auth/refresh",
-			withMiddleware(http.HandlerFunc(s.handleRefresh), s.authMiddleware()))
-		mux.Handle("POST /api/auth/logout",
-			withMiddleware(http.HandlerFunc(s.handleLogout), s.authMiddleware()))
-		mux.Handle("GET /api/auth/me",
-			withMiddleware(http.HandlerFunc(s.handleMe), s.authMiddleware()))
-	} else {
-		mux.HandleFunc("POST /api/auth/refresh", s.handleRefresh)
-		mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
-		mux.HandleFunc("GET /api/auth/me", s.handleMe)
-	}
+	// Any session. Handlers answer 503 when the component they read is not wired.
+	s.handle(mux, "POST /api/auth/refresh", s.handleRefresh)
+	s.handle(mux, "POST /api/auth/logout", s.handleLogout)
+	s.handle(mux, "GET /api/auth/me", s.handleMe)
+	s.handle(mux, "GET /api/tags/current", s.handleCurrentTags)
+	s.handle(mux, "GET /api/historian/query", s.handleHistorianQuery)
+	s.handle(mux, "GET /api/historian/retention", s.handleHistorianRetention)
+	s.handle(mux, "GET /api/doctor", s.handleDoctor)
+	s.handle(mux, "GET /api/config/mappings", s.handleConfigMappings)
 
-	// Historian query endpoint — viewer+.
-	// Auth is applied whenever authTokens != nil, regardless of histStore
-	// nil-ness. The handler itself guards nil histStore and returns 503.
-	// This mirrors the doctor/mappings pattern (R75-4).
-	if s.authTokens != nil {
-		mux.Handle("GET /api/historian/query",
-			withMiddleware(http.HandlerFunc(s.handleHistorianQuery), s.authMiddleware()))
-		// Effective per-tag retention (#85) — viewer+, like the query.
-		mux.Handle("GET /api/historian/retention",
-			withMiddleware(http.HandlerFunc(s.handleHistorianRetention), s.authMiddleware()))
-	} else {
-		mux.HandleFunc("GET /api/historian/query", s.handleHistorianQuery)
-		mux.HandleFunc("GET /api/historian/retention", s.handleHistorianRetention)
-	}
-
-	// Doctor endpoint — viewer+.
-	if s.authTokens != nil {
-		mux.Handle("GET /api/doctor",
-			withMiddleware(http.HandlerFunc(s.handleDoctor), s.authMiddleware()))
-	} else {
-		mux.HandleFunc("GET /api/doctor", s.handleDoctor)
-	}
-
-	// Config / tag-mapping read endpoint — viewer+.
-	if s.authTokens != nil {
-		mux.Handle("GET /api/config/mappings",
-			withMiddleware(http.HandlerFunc(s.handleConfigMappings), s.authMiddleware()))
-	} else {
-		mux.HandleFunc("GET /api/config/mappings", s.handleConfigMappings)
-	}
-
-	// Backup endpoints — admin only.
 	if s.bkpMgr != nil {
-		if s.authTokens != nil {
-			adminMWs := []func(http.Handler) http.Handler{
-				s.authMiddleware(),
-				auth.RequireRole(auth.RoleAdmin),
-			}
-			mux.Handle("POST /api/backup/trigger",
-				withMiddleware(http.HandlerFunc(s.handleBackupTrigger), adminMWs...))
-			mux.Handle("GET /api/backup/status",
-				withMiddleware(http.HandlerFunc(s.handleBackupStatus), adminMWs...))
-			mux.Handle("GET /api/backup/snapshots",
-				withMiddleware(http.HandlerFunc(s.handleBackupSnapshots), adminMWs...))
-			mux.Handle("POST /api/backup/restore",
-				withMiddleware(http.HandlerFunc(s.handleBackupRestore), adminMWs...))
-		} else {
-			mux.HandleFunc("POST /api/backup/trigger", s.handleBackupTrigger)
-			mux.HandleFunc("GET /api/backup/status", s.handleBackupStatus)
-			mux.HandleFunc("GET /api/backup/snapshots", s.handleBackupSnapshots)
-			mux.HandleFunc("POST /api/backup/restore", s.handleBackupRestore)
-		}
+		s.handle(mux, "POST /api/backup/trigger", s.handleBackupTrigger, auth.RoleAdmin)
+		s.handle(mux, "GET /api/backup/status", s.handleBackupStatus, auth.RoleAdmin)
+		s.handle(mux, "GET /api/backup/snapshots", s.handleBackupSnapshots, auth.RoleAdmin)
+		s.handle(mux, "POST /api/backup/restore", s.handleBackupRestore, auth.RoleAdmin)
 	}
 
-	// User CRUD endpoints — admin only.
+	// User and PLC management are never open, not even without authentication.
 	if s.userStore != nil && s.authTokens != nil {
-		adminMWs := []func(http.Handler) http.Handler{
-			s.authMiddleware(),
-			auth.RequireRole(auth.RoleAdmin),
-		}
-		mux.Handle("GET /api/users",
-			withMiddleware(http.HandlerFunc(s.handleListUsers), adminMWs...))
-		mux.Handle("POST /api/users",
-			withMiddleware(http.HandlerFunc(s.handleCreateUser), adminMWs...))
-		mux.Handle("GET /api/users/{id}",
-			withMiddleware(http.HandlerFunc(s.handleGetUser), adminMWs...))
-		mux.Handle("PUT /api/users/{id}/role",
-			withMiddleware(http.HandlerFunc(s.handleUpdateUserRole), adminMWs...))
-		mux.Handle("PUT /api/users/{id}/password",
-			withMiddleware(http.HandlerFunc(s.handleUpdateUserPassword), adminMWs...))
-		mux.Handle("DELETE /api/users/{id}",
-			withMiddleware(http.HandlerFunc(s.handleDeleteUser), adminMWs...))
-		mux.Handle("POST /api/auth/unlock",
-			withMiddleware(http.HandlerFunc(s.handleUnlockLogin), adminMWs...))
+		s.handle(mux, "GET /api/users", s.handleListUsers, auth.RoleAdmin)
+		s.handle(mux, "POST /api/users", s.handleCreateUser, auth.RoleAdmin)
+		s.handle(mux, "GET /api/users/{id}", s.handleGetUser, auth.RoleAdmin)
+		s.handle(mux, "PUT /api/users/{id}/role", s.handleUpdateUserRole, auth.RoleAdmin)
+		s.handle(mux, "PUT /api/users/{id}/password", s.handleUpdateUserPassword, auth.RoleAdmin)
+		s.handle(mux, "DELETE /api/users/{id}", s.handleDeleteUser, auth.RoleAdmin)
+		s.handle(mux, "POST /api/auth/unlock", s.handleUnlockLogin, auth.RoleAdmin)
 	}
-
-	// Tag write endpoint — requires both plcStore and writeGuard wired.
-	// Any authenticated role may attempt a write; the Guard (ACL + master switch)
-	// decides the outcome. (TWA-HTTP-3.1)
-	s.registerWriteRoutes(mux)
-
-	// ACL admin CRUD endpoints — admin only; registered only when aclStore is set.
-	// (TWA-API-5.1)
-	s.registerACLRoutes(mux)
-
-	// Per-PLC operational status — manager-backed, viewer+.
-	s.registerPLCStatusRoute(mux)
-
-	// PLC CRUD endpoints — store-backed. Reads are viewer+ (consistent with
-	// GET /api/config/mappings, which exposes the same PLC/tag data); mutations
-	// are admin only.
 	if s.plcStore != nil && s.authTokens != nil {
-		// RequireRole is an exact-match allowlist (not a minimum rank), so
-		// "viewer or higher" must enumerate every role.
-		viewerMWs := []func(http.Handler) http.Handler{
-			s.authMiddleware(),
-			auth.RequireRole(auth.RoleViewer, auth.RoleOperator, auth.RoleAdmin),
-		}
-		adminMWs := []func(http.Handler) http.Handler{
-			s.authMiddleware(),
-			auth.RequireRole(auth.RoleAdmin),
-		}
-		mux.Handle("GET /api/plcs",
-			withMiddleware(http.HandlerFunc(s.handleListPLCs), viewerMWs...))
-		mux.Handle("GET /api/plcs/{name}",
-			withMiddleware(http.HandlerFunc(s.handleGetPLC), viewerMWs...))
-		mux.Handle("POST /api/plcs",
-			withMiddleware(http.HandlerFunc(s.handleCreatePLC), adminMWs...))
-		mux.Handle("PUT /api/plcs/{name}",
-			withMiddleware(http.HandlerFunc(s.handleUpdatePLC), adminMWs...))
-		mux.Handle("DELETE /api/plcs/{name}",
-			withMiddleware(http.HandlerFunc(s.handleDeletePLC), adminMWs...))
+		s.handle(mux, "GET /api/plcs", s.handleListPLCs, viewerUp...)
+		s.handle(mux, "GET /api/plcs/{name}", s.handleGetPLC, viewerUp...)
+		s.handle(mux, "POST /api/plcs", s.handleCreatePLC, auth.RoleAdmin)
+		s.handle(mux, "PUT /api/plcs/{name}", s.handleUpdatePLC, auth.RoleAdmin)
+		s.handle(mux, "DELETE /api/plcs/{name}", s.handleDeletePLC, auth.RoleAdmin)
+		// {name} does not match an empty name, which old versions could store (#195).
+		s.handle(mux, "PUT /api/plcs/{$}", s.handleUpdatePLC, auth.RoleAdmin)
+		s.handle(mux, "DELETE /api/plcs/{$}", s.handleDeletePLC, auth.RoleAdmin)
 	}
+
+	s.registerWriteRoutes(mux)
+	s.registerACLRoutes(mux)
+	s.registerPLCStatusRoute(mux)
 }
 
 // authMiddleware requires a live session for one of the configured users.

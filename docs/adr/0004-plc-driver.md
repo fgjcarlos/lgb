@@ -1,7 +1,7 @@
 # ADR-0004: PLC driver — `danomagnum/gologix` v0.41.0-beta
 
 **Date**: 2026-05-23
-**Status**: Proposed
+**Status**: Accepted
 
 ## Decision
 

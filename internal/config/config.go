@@ -545,6 +545,13 @@ func redactStructFields(v reflect.Value) {
 			}
 		}
 	case reflect.Slice:
+		if v.IsNil() {
+			return
+		}
+		// The struct copy shares its slices with the original: redact a clone.
+		clone := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		reflect.Copy(clone, v)
+		v.Set(clone)
 		for i := 0; i < v.Len(); i++ {
 			redactStructFields(v.Index(i))
 		}

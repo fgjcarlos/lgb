@@ -78,6 +78,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil && !errors.Is(err, auth.ErrUserNotFound) {
 		// Only the user lookup can fail this way, before any password check.
 		s.loginLimiter.refundUser(req.Username)
+		// No username: users sometimes type the password in its place (#174).
+		s.log.Error("could not verify login credentials", "component", "api", "err", err)
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not verify credentials")
 		return
 	}

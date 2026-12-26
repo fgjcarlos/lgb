@@ -318,12 +318,8 @@ func (s *Server) Run(ctx context.Context) error {
 
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 
-	// /readyz — returns 200 once the server is bound (we're already bound here).
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, `{"status":"ok"}`)
-	})
+	// /readyz — 200 while the databases answer, 503 otherwise.
+	mux.HandleFunc("/readyz", s.handleReadyz)
 
 	s.registerAPIRoutes(mux)
 	s.mountSPA(mux)

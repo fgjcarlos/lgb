@@ -183,6 +183,8 @@ func TestRedactedReplacesSecretFields(t *testing.T) {
 		t.Fatalf("Load returned error: %v", err)
 	}
 
+	cfg.Backup.Repos = []config.BackupRepo{{URL: "/backup", Password: fixtureMqtt}}
+
 	redacted := cfg.Redacted()
 
 	if redacted.Auth.JwtSecret != "[redacted]" {
@@ -192,7 +194,14 @@ func TestRedactedReplacesSecretFields(t *testing.T) {
 		t.Errorf("MQTT.Password after Redacted() = %q; want %q", redacted.MQTT.Password, "[redacted]")
 	}
 
+	if got := redacted.Backup.Repos[0].Password; got != "[redacted]" {
+		t.Errorf("Backup.Repos[0].Password after Redacted() = %q; want %q", got, "[redacted]")
+	}
+
 	// Original must be unchanged.
+	if got := cfg.Backup.Repos[0].Password; got != fixtureMqtt {
+		t.Errorf("original cfg.Backup.Repos[0].Password changed to %q", got)
+	}
 	if cfg.Auth.JwtSecret != fixtureJwt {
 		t.Errorf("original cfg.Auth.JwtSecret changed to %q; want %q", cfg.Auth.JwtSecret, fixtureJwt)
 	}

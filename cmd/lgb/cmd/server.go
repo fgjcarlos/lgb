@@ -87,6 +87,14 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 		return fmt.Errorf("server: auth.jwtSecret is required")
 	}
 
+	// Refuse to run with values that each subsystem would ignore or default (#168).
+	if err := cfg.Validate(); err != nil {
+		for _, v := range extractViolations(err) {
+			fmt.Fprintf(stderr, "%s\n", v)
+		}
+		return fmt.Errorf("server: configuration not valid, see the errors above: %w", config.ErrConfigInvalid)
+	}
+
 	// Print the configured listen address to stdout for scripting / health probes.
 	fmt.Fprintf(stdout, "lgb server starting on %s\n", cfg.Server.HTTPAddr)
 

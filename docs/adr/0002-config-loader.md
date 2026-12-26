@@ -1,7 +1,7 @@
 # ADR-0002: Config loader — koanf v2 with `LGB_{SECTION}_{FIELD}` env overlay
 
 **Date**: 2026-05-23
-**Status**: Proposed
+**Status**: Accepted
 
 ## Decision
 

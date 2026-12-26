@@ -1,7 +1,7 @@
 # ADR-0003: Logging — `log/slog` (stdlib)
 
 **Date**: 2026-05-23
-**Status**: Proposed
+**Status**: Accepted
 
 ## Decision
 

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -63,6 +64,46 @@ func TestServerCmd_NoJwtSecretExits1(t *testing.T) {
 	}
 }
 
+// #168: an invalid configuration stops the server before it touches the data
+// directory, and every violation is reported.
+func TestServerCmd_InvalidConfigRefusesToStart(t *testing.T) {
+	cfg := testutil.MinimalConfig(t)
+	cfg.Server.TrustedProxies = []string{"10.0.0.1"}
+	cfg.Server.ReadTimeout = "abc"
+
+	ensured := false
+	d := &Deps{
+		Config: cfg,
+		DataDirEnsureFn: func(path string) (string, error) {
+			ensured = true
+			return path, nil
+		},
+	}
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runServerTo(ctx, d, stdout, stderr)
+	if !errors.Is(err, config.ErrConfigInvalid) {
+		t.Fatalf("runServerTo() = %v; want ErrConfigInvalid", err)
+	}
+	if ExitCode(err) != 1 {
+		t.Errorf("ExitCode = %d; want 1", ExitCode(err))
+	}
+	for _, want := range []string{"server.trustedProxies[0]", "server.ReadTimeout"} {
+		if strings.Count(stderr.String(), want) != 1 {
+			t.Errorf("stderr reports %q %d times, want once: %q", want, strings.Count(stderr.String(), want), stderr)
+		}
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q; want empty", stdout)
+	}
+	if ensured {
+		t.Error("the data directory was touched")
+	}
+}
+
 // TestServerCmd_JwtFromEnv verifies that LGB_AUTH_JWTSECRET env var is
 // respected. When set, the server starts and context cancellation exits cleanly.
 // (MVP-FND-3.1)
@@ -105,6 +146,7 @@ func TestServerCmd_DoctorSkipsOwnHTTPPort(t *testing.T) {
 	cfg := testutil.MinimalConfig(t)
 	cfg.Server.HTTPAddr = fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t))
 	cfg.Historian.RetentionDays = 0
+	cfg.MQTT.BrokerURL = ""
 	cfg.MQTT.GroupID = ""
 	factory := seededUserStoreFactory(t)
 	d := &Deps{Config: cfg, UserStoreFactory: factory}
@@ -508,6 +550,7 @@ func TestServerCmd_WithHistorian_CreatesStoreAndWriter(t *testing.T) {
 	cfg := testutil.MinimalConfig(t)
 	cfg.Auth.JwtSecret = fixtureJwtValue
 	cfg.Historian.RetentionDays = 30
+	cfg.MQTT.BrokerURL = ""
 	cfg.MQTT.GroupID = ""
 	cfg.MQTT.BrokerURL = ""
 
@@ -544,6 +587,7 @@ func TestServerCmd_NoHistorian_WhenRetentionZero(t *testing.T) {
 	cfg := testutil.MinimalConfig(t)
 	cfg.Auth.JwtSecret = fixtureJwtValue
 	cfg.Historian.RetentionDays = 0
+	cfg.MQTT.BrokerURL = ""
 	cfg.MQTT.GroupID = ""
 	cfg.MQTT.BrokerURL = ""
 
@@ -575,6 +619,7 @@ func TestServerCmd_NoGroupID_NilSparkplugNode(t *testing.T) {
 	cfg := testutil.MinimalConfig(t)
 	cfg.Auth.JwtSecret = fixtureJwtValue
 	cfg.Historian.RetentionDays = 0
+	cfg.MQTT.BrokerURL = ""
 	cfg.MQTT.GroupID = ""
 	cfg.MQTT.BrokerURL = ""
 
@@ -643,6 +688,7 @@ func TestServer_AdminSeeded(t *testing.T) {
 		cfg := testutil.MinimalConfig(t)
 		cfg.Auth.JwtSecret = fixtureJwtValue
 		cfg.Historian.RetentionDays = 0
+		cfg.MQTT.BrokerURL = ""
 		cfg.MQTT.GroupID = ""
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -678,6 +724,7 @@ func TestServer_AdminSeeded(t *testing.T) {
 		cfg := testutil.MinimalConfig(t)
 		cfg.Auth.JwtSecret = fixtureJwtValue
 		cfg.Historian.RetentionDays = 0
+		cfg.MQTT.BrokerURL = ""
 		cfg.MQTT.GroupID = ""
 
 		err := runServerTo(context.Background(), &Deps{
@@ -705,6 +752,7 @@ func TestServer_AdminSeeded(t *testing.T) {
 		cfg := testutil.MinimalConfig(t)
 		cfg.Auth.JwtSecret = fixtureJwtValue
 		cfg.Historian.RetentionDays = 0
+		cfg.MQTT.BrokerURL = ""
 		cfg.MQTT.GroupID = ""
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -889,6 +937,7 @@ func TestServerCmd_ScheduledBackupResultReachesServer(t *testing.T) {
 	cfg := testutil.MinimalConfig(t)
 	cfg.Auth.JwtSecret = fixtureJwtValue
 	cfg.Historian.RetentionDays = 0
+	cfg.MQTT.BrokerURL = ""
 	cfg.MQTT.GroupID = ""
 	cfg.MQTT.BrokerURL = ""
 	cfg.Backup.Interval = "20ms"

@@ -140,9 +140,9 @@ func TestPLCSentinelsAreDistinctNonNil(t *testing.T) {
 // for wrapped PLC sentinels, and wrapping one does not match another.
 func TestPLCSentinelsWrapping(t *testing.T) {
 	pairs := []struct {
-		name    string
-		target  error
-		other   error
+		name   string
+		target error
+		other  error
 	}{
 		{"ErrPLCConnect", errs.ErrPLCConnect, errs.ErrPLCRead},
 		{"ErrPLCRead", errs.ErrPLCRead, errs.ErrPLCWrite},

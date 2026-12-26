@@ -72,7 +72,7 @@ LGB stays intentionally focused:
 - Audit trail for writes and administrative actions
 - Local historian on SQLite (`modernc.org/sqlite`, pure Go)
 - Backup module with `restic`: multi-repo, retention policies, schedules, restore from UI
-- First admin user from environment variables, JWT auth and role-based access (admin / operator / viewer)
+- First admin user from environment variables, JWT auth with revocable sessions, role-based access (admin / operator / viewer) and user management from the web UI or `lgb users`
 - REST API and WebSocket channel for the web UI
 - Docker Compose deployment + native binary builds
 

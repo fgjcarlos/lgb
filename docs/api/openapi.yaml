@@ -689,9 +689,10 @@ paths:
       summary: Re-issue a JWT for the current session
       description: >-
         Requires a live session; returns a fresh token with the user's current
-        name and role. A session ends when its token expires, its user is
-        deleted or the user's password changes; every authenticated endpoint
-        then answers 401.
+        name and role. The new token belongs to the same session. A session
+        ends when its token expires, it is signed out, its user is deleted, the
+        user's password changes or an admin ends the user's sessions; every
+        authenticated endpoint then answers 401.
       responses:
         "200":
           description: New token issued.
@@ -708,15 +709,25 @@ paths:
 
   /api/auth/logout:
     post:
-      summary: Clear the session cookie
+      summary: Sign out
       description: >-
-        Asks the browser to drop the session cookie. The token itself stays
-        valid until it expires, its user is deleted or the password changes.
+        Revokes the session and asks the browser to drop the session cookie.
+        Every token of this session is rejected from then on, over header or
+        cookie, including those obtained by refreshing it. The user's other
+        sessions keep working. Open tag streams of the session are closed.
       responses:
         "204":
-          description: Cookie cleared.
+          description: Session revoked and cookie cleared.
         "401":
           description: Missing, expired, or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: >-
+            The session could not be revoked. The cookie is cleared, but the
+            token is still valid.
           content:
             application/json:
               schema:
@@ -905,8 +916,8 @@ paths:
           description: |
             WebSocket close code 4001 — authentication failed. Sent when no auth
             frame is received within 5 seconds, the token is missing/invalid, or
-            the session ends while streaming (user deleted, password changed or
-            token expired).
+            the session ends while streaming (user deleted, password changed,
+            signed out, sessions ended or token expired).
 
   /api/historian/query:
     get:
@@ -1335,6 +1346,33 @@ paths:
           description: Password updated.
         "400":
           description: Invalid body.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Caller is not an admin.
+        "404":
+          description: User not found.
+
+  /api/users/{id}/sessions:
+    delete:
+      summary: End all the sessions of a user
+      description: >-
+        Admin only. Every token issued to the user so far is rejected,
+        including the caller's own when ending their own sessions. The user can
+        sign in again. Open tag streams are closed. Audited as
+        `user.sessions_end`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "204":
+          description: Sessions ended.
+        "400":
+          description: Invalid id.
         "401":
           description: Missing or invalid bearer token.
         "403":

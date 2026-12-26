@@ -42,8 +42,9 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 
 // Middleware rejects requests without a live session (see
 // TokenService.Authenticate) and puts the claims in the request context.
-// users may be nil, in which case only the token itself is checked.
-func Middleware(ts *TokenService, users *UserStore) func(http.Handler) http.Handler {
+// users may be nil, in which case only the token itself is checked. onFault runs
+// before the 500 answered when the session cannot be checked.
+func Middleware(ts *TokenService, users *UserStore, onFault ...func(http.ResponseWriter, error)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token := ExtractToken(r)
@@ -58,6 +59,9 @@ func Middleware(ts *TokenService, users *UserStore) func(http.Handler) http.Hand
 			}
 			if err != nil {
 				// Not a 401: a store fault must not sign the user out.
+				for _, f := range onFault {
+					f(w, err)
+				}
 				writeError(w, http.StatusInternalServerError, "internal_error", "could not verify session")
 				return
 			}

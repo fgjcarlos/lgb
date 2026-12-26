@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 
@@ -98,7 +97,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.auditUserAction(r, "user.create", user.ID, userAuditDetail(user))
+	s.auditUserAction(r, "user.create", user.ID, user.AuditDetail())
 	writeJSON(w, http.StatusCreated, struct {
 		Data userResponse `json:"data"`
 	}{Data: userToResponse(user)})
@@ -164,7 +163,7 @@ func (s *Server) handleUpdateUserRole(w http.ResponseWriter, r *http.Request) {
 	user, err := s.userStore.GetByID(r.Context(), id)
 	detail := "role=" + string(req.Role)
 	if err == nil {
-		detail = userAuditDetail(user)
+		detail = user.AuditDetail()
 	}
 	s.auditUserAction(r, "user.role_change", id, detail)
 	if err != nil {
@@ -256,7 +255,29 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.tagHub.recheckSessions()
-	s.auditUserAction(r, "user.delete", id, userAuditDetail(user))
+	s.auditUserAction(r, "user.delete", id, user.AuditDetail())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleEndUserSessions signs a user out everywhere.
+// DELETE /api/users/{id}/sessions  (admin only)
+func (s *Server) handleEndUserSessions(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseUserID(w, r)
+	if !ok {
+		return
+	}
+
+	if err := s.userStore.EndSessions(r.Context(), id); err != nil {
+		if errors.Is(err, auth.ErrUserNotFound) {
+			writeAPIError(w, http.StatusNotFound, "user_not_found", "user not found")
+			return
+		}
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not end sessions")
+		return
+	}
+
+	s.tagHub.recheckSessions()
+	s.auditUserAction(r, "user.sessions_end", id, "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -273,12 +294,6 @@ func (s *Server) auditUserAction(r *http.Request, action string, targetID int64,
 		Detail:   detail,
 		IP:       s.clientAddr(r),
 	})
-}
-
-// userAuditDetail quotes the username so a crafted name cannot forge extra
-// key=value pairs in the audit detail.
-func userAuditDetail(u *auth.User) string {
-	return fmt.Sprintf("username=%q role=%s", u.Username, u.Role)
 }
 
 // parseUserID extracts and validates the {id} path parameter.

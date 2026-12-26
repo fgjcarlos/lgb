@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -214,27 +215,55 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleLogout invalidates the session cookie. The JWT itself is stateless
-// (no server-side session store), so the only effect we can have from
-// the server side is asking the browser to drop the cookie. A future
-// improvement could add a token revocation list — out of scope for #78.
+// logoutRoute is handleLogout behind the session check. A session that cannot
+// even be checked still loses its cookie.
+func (s *Server) logoutRoute() http.Handler {
+	h := http.HandlerFunc(s.handleLogout)
+	if s.authTokens == nil {
+		return h
+	}
+	return auth.Middleware(s.authTokens, s.userStore, func(w http.ResponseWriter, err error) {
+		clearSessionCookie(w, resolveSessionCookieConfig(s))
+		s.log.Error("could not revoke session on logout", "component", "api", "err", err)
+	})(h)
+}
+
+// handleLogout revokes the session, so none of its tokens works again, and
+// drops the cookie. If the revocation fails it answers 500: the token is still
+// valid and the client must know.
 // POST /api/auth/logout (auth-required)
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	clearSessionCookie(w, resolveSessionCookieConfig(s))
 
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	username := ""
+	username, detail := "", ""
+	var revokeErr error
 	if claims != nil {
 		username = claims.Username
+		if s.authTokens != nil {
+			// A client that hangs up right after signing out is still signed out.
+			revokeErr = s.authTokens.Revoke(context.WithoutCancel(r.Context()), s.userStore, claims)
+		}
+		if revokeErr != nil {
+			s.log.Error("could not revoke session on logout", "component", "api", "err", revokeErr)
+			detail = "session not revoked"
+		} else {
+			s.tagHub.recheckSessions()
+		}
 	}
 	if s.auditLog != nil {
 		_ = s.auditLog.Log(auth.AuditEvent{
 			Action:   "logout",
 			Username: username,
+			Detail:   detail,
 			IP:       s.clientAddr(r),
 		})
 	}
 
+	if revokeErr != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not revoke session")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

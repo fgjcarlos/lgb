@@ -162,6 +162,26 @@ Back up `events*.jsonl` separately if you must keep events beyond the retention.
 
 A write rule is stale when its PLC, or its tag in that PLC, no longer exists. Deleting a PLC deletes its rules, but rules of a removed tag are kept, and versions before that change also left the rules of deleted PLCs behind. A new PLC or tag with the same name would inherit them. `lgb doctor` (and the Diagnostics page) warns with their number as `acl-stale-rules`; an admin reviews and deletes them on the **Write ACL** page.
 
+## Sessions
+
+A session is one sign-in and its token refreshes. Signing out revokes it: its tokens are rejected even though they have not expired, and the user's other sessions keep working. An admin ends every session of a user with **End sessions** on the Users page (`DELETE /api/users/{id}/sessions`); changing the password, or deleting the user, does so too. Revocations are kept in `users.db`, so restoring an older copy of it also restores the sessions that were ended since that copy.
+
+Upgrading signs nobody out. Once upgraded, do not go back to an earlier version without changing `auth.jwtSecret`: it does not check revocations, so signed-out tokens that have not expired would work again.
+
+## Managing users from the command line
+
+`lgb users` works on `users.db` directly, with the rules of the API (password policy, at least one admin). Stop the gateway first and start it again afterwards, as in the steps above:
+
+```text
+lgb users list
+lgb users create <username> --role admin|operator|viewer
+lgb users delete <username>
+lgb users set-role <username> <role>
+lgb users reset-password <username>
+```
+
+`create` reads the password like `reset-password`. Every change is audited with `username: "cli"`; if the audit log cannot be opened, nothing is changed. No command creates a missing `users.db`: check `--data-dir` if it reports none.
+
 ## Behind a reverse proxy
 
 By default lgb trusts nobody: the login rate limit (20 attempts per minute per IP, IPv6 grouped by /64) and audit events use the TCP peer address, and `X-Forwarded-For` / `Forwarded` headers are ignored. Behind nginx, Traefik, or a load balancer every client would then share the proxy's address and its rate-limit bucket.

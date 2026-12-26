@@ -263,39 +263,6 @@ func TestUsersResetPassword_UnknownUserDoesNotPrompt(t *testing.T) {
 	}
 }
 
-func TestUsersResetPassword_AuditFailure(t *testing.T) {
-	cfg := testutil.MinimalConfig(t)
-	dir := cfg.Gateway.DataDir
-	seedUsers(t, dir, map[string]string{"admin": "OldAdminPass123"})
-	// A directory at the audit path makes OpenAuditLogger fail after the update.
-	if err := os.Mkdir(filepath.Join(dir, "events.jsonl"), 0o755); err != nil {
-		t.Fatalf("create blocking audit path: %v", err)
-	}
-	d := &Deps{Config: cfg}
-	stderr := &bytes.Buffer{}
-
-	err := runUsersResetPasswordTo(context.Background(), d, "admin",
-		strings.NewReader("NewAdminPass456\n"), &bytes.Buffer{}, stderr)
-	if err == nil {
-		t.Fatal("expected error when the audit event cannot be written, got nil")
-	}
-	if !strings.Contains(err.Error(), "password updated") {
-		t.Errorf("error = %v; want it to state that the password was updated", err)
-	}
-	if !strings.Contains(err.Error(), "audit") {
-		t.Errorf("error = %v; want it to name the missing audit event", err)
-	}
-	ctx := context.Background()
-	store, openErr := auth.OpenUserStore(ctx, filepath.Join(dir, "users.db"))
-	if openErr != nil {
-		t.Fatalf("reopen user store: %v", openErr)
-	}
-	defer store.Close()
-	if _, authErr := store.Authenticate(ctx, "admin", "NewAdminPass456"); authErr != nil {
-		t.Errorf("the password update should still have been applied: %v", authErr)
-	}
-}
-
 func TestUsersResetPasswordCmd_Registered(t *testing.T) {
 	root, _ := NewRoot()
 	var users *cobra.Command

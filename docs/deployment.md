@@ -101,7 +101,7 @@ docker compose --env-file "$LGB_HOME/.env" up -d
 
 For the smoke check, keep output to status and error lines; never capture browser storage, cookies, authorization headers, or tokens. Use the UI for both login checks:
 
-1. Confirm `docker compose --env-file "$LGB_HOME/.env" ps` reports Mosquitto healthy and LGB running; confirm `curl --fail --show-error --cacert "$LGB_HOME/https/ca.crt" https://localhost:8443/health` succeeds.
+1. Confirm `docker compose --env-file "$LGB_HOME/.env" ps` reports Mosquitto and LGB healthy (LGB can take up to 30 seconds; its healthcheck runs `lgb status`); confirm `curl --fail --show-error --cacert "$LGB_HOME/https/ca.crt" https://localhost:8443/health` succeeds.
 2. Open `https://localhost:8443/` in a fresh private/incognito browser session and sign in with the bootstrap admin. Confirm LGB connects to the broker by checking `docker compose --env-file "$LGB_HOME/.env" logs --tail=100 lgb mosquitto` for the LGB MQTT client session and no `x509` error; do not share unredacted logs.
 3. Remove the `LGB_AUTH_ADMIN_PASSWORD` line from `$LGB_HOME/.env`, then recreate only LGB with both Compose files: `docker compose --env-file "$LGB_HOME/.env" -f docker-compose.yml -f docker/production/no-bootstrap.yml up -d --force-recreate lgb`. Open a new private/incognito session and sign in again. Do not reuse the first session; this checks a fresh login rather than a cached session.
 4. Keep using both Compose files for future updates after the password has been removed; otherwise the base configuration interpolates an empty value. For example: `docker compose --env-file "$LGB_HOME/.env" -f docker-compose.yml -f docker/production/no-bootstrap.yml up -d`.
@@ -120,7 +120,7 @@ If LGB logs report that the certificate is not valid for `mosquitto`, confirm th
 LGB_SERVER_METRICSTOKEN=<generated-token>
 ```
 
-Recreate LGB with the same Compose files as any other update. Prometheus sends the value as a bearer token; the [README](../README.md#monitoring) has a scrape configuration. Compose publishes HTTPS on loopback only, so run Prometheus on the same host or reach LGB through your reverse proxy.
+Recreate LGB with the same Compose files as any other update. Prometheus sends the value as a bearer token; the [README](../README.md#monitoring) has a scrape configuration. Compose publishes HTTPS on loopback only, so run Prometheus on the same host or reach LGB through your reverse proxy. [`examples/prometheus`](https://github.com/fgjcarlos/lgb/tree/main/examples/prometheus) has example alerts.
 
 ## Resetting a forgotten password
 

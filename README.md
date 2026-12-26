@@ -239,6 +239,8 @@ scrape_configs:
       - targets: ["lgb.example:8443"]
 ```
 
+[`examples/prometheus`](examples/prometheus) has example alerts.
+
 ### MQTT broker security
 
 The dev Mosquitto broker rejects anonymous clients and does not publish port

@@ -1115,6 +1115,7 @@ func TestOPCUANoneModeAllowsEmptyCertAndKey(t *testing.T) {
 	cfg := validConfig(t)
 	cfg.OPCUA.Enabled = true
 	cfg.OPCUA.SecurityMode = "None"
+	cfg.OPCUA.AllowAnonymous = true
 	cfg.OPCUA.CertFile = ""
 	cfg.OPCUA.KeyFile = ""
 

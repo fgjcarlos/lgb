@@ -63,6 +63,9 @@ type OPCUASection struct {
 	SecurityMode string `koanf:"securityMode"`
 	CertFile     string `koanf:"certFile"`
 	KeyFile      string `koanf:"keyFile"`
+	// AllowAnonymous lets clients in without credentials. The loader defaults
+	// it to true, so that existing installations keep working.
+	AllowAnonymous bool `koanf:"allowAnonymous"`
 }
 
 // DefaultAuditMaxSizeMB applies when audit.maxSizeMB is absent or 0.
@@ -318,6 +321,10 @@ func (c *Config) Validate() error {
 			}
 		default:
 			violations = append(violations, errorf("opcua.securityMode: %q is not one of None|Sign|SignAndEncrypt: %w", c.OPCUA.SecurityMode, ErrConfigInvalid))
+		}
+		// Passwords are only accepted encrypted, so anything less would lock everyone out.
+		if !c.OPCUA.AllowAnonymous && c.OPCUA.SecurityMode != "SignAndEncrypt" {
+			violations = append(violations, errorf("opcua.allowAnonymous: false requires opcua.securityMode SignAndEncrypt, got %q: %w", c.OPCUA.SecurityMode, ErrConfigInvalid))
 		}
 	}
 

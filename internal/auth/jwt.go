@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -130,15 +129,12 @@ func (s *TokenService) Authenticate(ctx context.Context, users *UserStore, token
 	if err != nil || users == nil {
 		return claims, err
 	}
-	user, err := users.GetByID(ctx, claims.UserID)
-	if errors.Is(err, ErrUserNotFound) {
+	user, err := users.SessionUser(ctx, claims.UserID, claims.Stamp)
+	if errors.Is(err, ErrSessionEnded) {
 		return nil, ErrTokenInvalid
 	}
 	if err != nil {
 		return nil, fmt.Errorf("check session user: %w", err)
-	}
-	if subtle.ConstantTimeCompare([]byte(claims.Stamp), []byte(user.sessionStamp())) != 1 {
-		return nil, ErrTokenInvalid
 	}
 	revoked, err := users.sessionRevoked(ctx, claims.SessionID)
 	if err != nil {

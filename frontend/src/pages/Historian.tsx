@@ -40,12 +40,19 @@ import {
 import { ApiError } from "@/lib/api";
 import { toNumeric } from "@/lib/toNumeric";
 
+const NOT_INTEGER = "Expected integer, received float";
+
 const querySchema = z.object({
   plc: z.string().optional(),
   tag: z.string().min(1, "Tag is required"),
   from: z.string().optional(),
   to: z.string().optional(),
-  limit: z.coerce.number().int().min(1).max(1000).optional(),
+  limit: z.coerce
+    .number({ error: NOT_INTEGER })
+    .refine(Number.isInteger, NOT_INTEGER)
+    .min(1, "Number must be greater than or equal to 1")
+    .max(1000, "Number must be less than or equal to 1000")
+    .optional(),
 });
 
 type QueryFormValues = z.infer<typeof querySchema>;
@@ -94,7 +101,7 @@ export function Historian() {
     register,
     handleSubmit,
     formState: { errors },
-  } = useForm<QueryFormValues>({
+  } = useForm<z.input<typeof querySchema>, unknown, QueryFormValues>({
     resolver: zodResolver(querySchema),
     defaultValues: { plc: "", tag: "", from: "", to: "", limit: 100 },
   });

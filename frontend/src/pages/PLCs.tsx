@@ -80,10 +80,9 @@ const deadbandNumber = (max?: number) =>
   z.preprocess(
     (v) => (v === "" || v === undefined || v === null ? 0 : v),
     max === undefined
-      ? z.coerce.number().finite("Must be a number").min(0, "Must be ≥ 0")
+      ? z.coerce.number({ error: "Must be a number" }).min(0, "Must be ≥ 0")
       : z.coerce
-          .number()
-          .finite("Must be a number")
+          .number({ error: "Must be a number" })
           .min(0, "Must be ≥ 0")
           .max(max, `Must be ≤ ${max}`),
   );
@@ -92,8 +91,8 @@ const deadbandNumber = (max?: number) =>
 const retentionDays = z.preprocess(
   (v) => (v === "" || v === undefined || v === null ? 0 : v),
   z.coerce
-    .number()
-    .int("Whole days")
+    .number({ error: "Whole days" })
+    .refine(Number.isInteger, "Whole days")
     .min(0, "Must be ≥ 0")
     .max(36500, "Must be ≤ 36500"),
 );
@@ -108,10 +107,16 @@ const goDuration = z
     message: "Must be a Go duration (e.g. 500ms, 1s, 2m)",
   });
 
+const NOT_INTEGER = "Expected integer, received float";
+
 const plcSchema = z.object({
   name: z.string().min(1, "Name is required"),
   address: z.string().min(1, "Address is required"),
-  slot: z.coerce.number().int().min(0, "0–15").max(15, "0–15"),
+  slot: z.coerce
+    .number({ error: NOT_INTEGER })
+    .refine(Number.isInteger, NOT_INTEGER)
+    .min(0, "0–15")
+    .max(15, "0–15"),
   socket_timeout: goDuration,
   scan_rate: goDuration,
   path: z.string(),
@@ -373,7 +378,7 @@ function PLCForm({ editing, onDone }: PLCFormProps) {
     watch,
     setValue,
     formState: { errors },
-  } = useForm<PLCFormValues>({
+  } = useForm<z.input<typeof plcSchema>, unknown, PLCFormValues>({
     resolver: zodResolver(plcSchema),
     defaultValues: editing ? toFormValues(editing) : emptyPLC,
   });

@@ -41,15 +41,16 @@ export function Login() {
     defaultValues: { username: "", password: "" },
   });
 
+  const dest = (location.state as LocationState | null)?.from ?? "/";
+
   if (isAuthenticated) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={dest} replace />;
   }
 
   const onSubmit = handleSubmit(async (values) => {
     setSubmitError(null);
     try {
       await login(values.username, values.password);
-      const dest = (location.state as LocationState | null)?.from ?? "/";
       navigate(dest, { replace: true });
     } catch (err) {
       const message = err instanceof Error ? err.message : "login failed";

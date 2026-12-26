@@ -295,3 +295,20 @@ func TestAuditQuery_WhileRotating(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAuditLog_DeletedFileIsCreatedAgain(t *testing.T) {
+	dir := t.TempDir()
+	l := openSmallLogger(t, dir, 0)
+	logN(t, l, 0, 2)
+	if err := os.Remove(filepath.Join(dir, "events.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	logN(t, l, 2, 20) // over the size limit too: rotation keeps working
+	if len(rotatedFiles(t, dir)) == 0 {
+		t.Error("no rotation after the file was deleted")
+	}
+	got, _ := query(t, l, AuditQuery{})
+	if len(got) != 18 {
+		t.Errorf("events after the deletion = %d, want 18", len(got))
+	}
+}

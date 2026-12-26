@@ -159,6 +159,7 @@ func (s *Server) handleCreateACLRule(w http.ResponseWriter, r *http.Request) {
 			Action:   "acl.create",
 			Username: actorFromContext(r),
 			Detail:   fmt.Sprintf("role=%s plc=%s tag=%s", req.Role, req.PLC, req.Tag),
+			IP:       s.clientAddr(r),
 		})
 	}
 
@@ -249,6 +250,7 @@ func (s *Server) handleUpdateACLRule(w http.ResponseWriter, r *http.Request) {
 			Action:   "acl.update",
 			Username: actorFromContext(r),
 			Detail:   fmt.Sprintf("id=%d role=%s plc=%s tag=%s", id, req.Role, req.PLC, req.Tag),
+			IP:       s.clientAddr(r),
 		})
 	}
 
@@ -293,6 +295,7 @@ func (s *Server) handleDeleteACLRule(w http.ResponseWriter, r *http.Request) {
 			Action:   "acl.delete",
 			Username: actorFromContext(r),
 			Detail:   detail,
+			IP:       s.clientAddr(r),
 		})
 	}
 

@@ -2,7 +2,9 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -114,12 +116,22 @@ func (a *AuditLogger) Log(event AuditEvent) error {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.file != nil && a.maxSize > 0 && a.size > 0 && a.size+int64(len(line)) > a.maxSize {
-		a.rotate()
+	if a.file != nil && a.replaced() {
+		slog.Warn("audit: the file was deleted or moved, starting a new one", slog.String("dir", a.dir))
+		_ = a.file.Close()
+		a.file = nil
 	}
 	if a.file == nil {
 		if err := a.open(); err != nil {
 			return err
+		}
+	}
+	if a.maxSize > 0 && a.size > 0 && a.size+int64(len(line)) > a.maxSize {
+		a.rotate()
+		if a.file == nil {
+			if err := a.open(); err != nil {
+				return err
+			}
 		}
 	}
 	// A line cut short by a crash or a full disk must not swallow this one.
@@ -132,6 +144,17 @@ func (a *AuditLogger) Log(event AuditEvent) error {
 		a.torn = line[n-1] != '\n'
 	}
 	return err
+}
+
+// replaced reports whether the open file is no longer the one in the directory:
+// events written to a deleted file would be lost without an error.
+func (a *AuditLogger) replaced() bool {
+	current, err := os.Stat(filepath.Join(a.dir, activeAuditFile))
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	open, err := a.file.Stat()
+	return err == nil && !os.SameFile(current, open)
 }
 
 // rotate renames the active file and closes it; the caller opens the new one.

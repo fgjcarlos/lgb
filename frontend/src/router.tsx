@@ -6,6 +6,7 @@ import {
   Gauge,
   HardDriveDownload,
   MonitorDot,
+  ScrollText,
   ShieldCheck,
   Stethoscope,
   Tags as TagsIcon,
@@ -20,6 +21,7 @@ import { Backup } from "@/pages/Backup";
 import { Users } from "@/pages/Users";
 import { PLCs } from "@/pages/PLCs";
 import { ACL } from "@/pages/ACL";
+import { Audit } from "@/pages/Audit";
 import { PLCStatusDetail, PLCStatusOverview } from "@/pages/PLCStatus";
 
 export interface RouteEntry {
@@ -98,6 +100,13 @@ export const routes: RouteEntry[] = [
     icon: ShieldCheck,
     requiredRole: "admin",
     element: <ACL />,
+  },
+  {
+    path: "/audit",
+    label: "Audit log",
+    icon: ScrollText,
+    requiredRole: "admin",
+    element: <Audit />,
   },
 ];
 

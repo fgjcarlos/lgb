@@ -10,6 +10,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	gopcua "github.com/gopcua/opcua"
+	"github.com/gopcua/opcua/id"
+	"github.com/gopcua/opcua/ua"
 
 	"github.com/fgjcarlos/lgb/internal/aclstore"
 	"github.com/fgjcarlos/lgb/internal/auth"
@@ -847,10 +853,11 @@ func TestServerCmd_OPCUAEnabled_StartsWithSharedGuard(t *testing.T) {
 	cfg.Auth.JwtSecret = fixtureJwtValue
 	cfg.Historian.RetentionDays = 0
 	cfg.OPCUA = config.OPCUASection{
-		Enabled:      true,
-		Host:         "127.0.0.1",
-		Port:         freeTCPPort(t),
-		SecurityMode: "None",
+		Enabled:        true,
+		Host:           "127.0.0.1",
+		Port:           freeTCPPort(t),
+		SecurityMode:   "None",
+		AllowAnonymous: true,
 	}
 
 	d := &Deps{
@@ -891,6 +898,84 @@ func TestServerCmd_OPCUAEnabled_StartsWithSharedGuard(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Errorf("expected clean shutdown, got: %v", err)
+	}
+}
+
+// Username logins only work once the OPC UA server is wired to the gateway's
+// users.
+func TestServerCmd_OPCUAUsernameLoginIsWired(t *testing.T) {
+	cfg := testutil.MinimalConfig(t)
+	cfg.Auth.JwtSecret = fixtureJwtValue
+	cfg.Historian.RetentionDays = 0
+	certFile, keyFile := testutil.RSAIdentityFiles(t)
+	cfg.OPCUA = config.OPCUASection{
+		Enabled:      true,
+		Host:         "127.0.0.1",
+		Port:         freeTCPPort(t),
+		SecurityMode: "SignAndEncrypt",
+		CertFile:     certFile,
+		KeyFile:      keyFile,
+	}
+	d := &Deps{Config: cfg, UserStoreFactory: seededUserStoreFactory(t)}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- runServerTo(ctx, d, &bytes.Buffer{}, &bytes.Buffer{}) }()
+	defer func() {
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+	}()
+
+	endpoint := fmt.Sprintf("opc.tcp://127.0.0.1:%d", cfg.OPCUA.Port)
+	var endpoints []*ua.EndpointDescription
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var err error
+		if endpoints, err = gopcua.GetEndpoints(ctx, endpoint); err == nil && len(endpoints) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no endpoints: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	clientCert, clientKey := testutil.RSAIdentityFiles(t)
+	pair, err := tls.LoadX509KeyPair(clientCert, clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(secret string) error {
+		cl, err := gopcua.NewClient(endpoint,
+			gopcua.Certificate(pair.Certificate[0]), gopcua.PrivateKey(pair.PrivateKey.(*rsa.PrivateKey)),
+			gopcua.AuthUsername("admin", secret),
+			gopcua.SecurityFromEndpoint(endpoints[0], ua.UserTokenTypeUserName),
+			gopcua.AutoReconnect(false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		callCtx, done := context.WithTimeout(ctx, 10*time.Second)
+		defer done()
+		if err := cl.Connect(callCtx); err != nil {
+			return err
+		}
+		defer func() { _ = cl.Close(callCtx) }()
+		resp, err := cl.Read(callCtx, &ua.ReadRequest{NodesToRead: []*ua.ReadValueID{{
+			NodeID: ua.NewNumericNodeID(0, id.Server_ServerStatus_CurrentTime), AttributeID: ua.AttributeIDValue,
+		}}})
+		if err == nil && resp.Results[0].Status != ua.StatusOK {
+			err = resp.Results[0].Status
+		}
+		return err
+	}
+
+	if err := connect("adminpass"); err != nil {
+		t.Errorf("login with the stored password: %v", err)
+	}
+	if err := connect("wrong-password"); !errors.Is(err, ua.StatusBadUserAccessDenied) {
+		t.Errorf("login with a wrong password: %v, want BadUserAccessDenied", err)
 	}
 }
 
@@ -962,4 +1047,31 @@ func TestServerCmd_ScheduledBackupResultReachesServer(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("scheduled forget failure never reached the server log:\n%s", logs.String())
+}
+
+// TestServerCmd_AuditRetentionApplied verifies that the server, unlike the CLI,
+// opens the audit log with the configured retention.
+func TestServerCmd_AuditRetentionApplied(t *testing.T) {
+	cfg := testutil.MinimalConfig(t)
+	cfg.Historian.RetentionDays = 0
+	cfg.MQTT.BrokerURL = ""
+	cfg.Audit = config.AuditSection{MaxSizeMB: 1, RetentionDays: 1}
+	expired := filepath.Join(cfg.Gateway.DataDir, "events-20200101T000000.000000000Z.jsonl")
+	if err := os.WriteFile(expired, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(expired, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d := &Deps{Config: cfg, UserStoreFactory: seededUserStoreFactory(t)}
+	if err := runServerTo(ctx, d, io.Discard, io.Discard); err != nil {
+		t.Fatalf("runServerTo() = %v", err)
+	}
+	if _, err := os.Stat(expired); !os.IsNotExist(err) {
+		t.Errorf("expired audit file: stat = %v; want not exist", err)
+	}
 }

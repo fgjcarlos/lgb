@@ -1,7 +1,7 @@
 # ADR-0010: OPC UA write trust model — per-tag opt-in, not session identity
 
 **Date**: 2026-11-10
-**Status**: Accepted
+**Status**: Accepted, amended 2026-12-26 (see the amendment at the end)
 
 ## Decision
 
@@ -58,6 +58,8 @@ audit event records `source=opcua` with an empty actor, exactly like DCMD.
   carries its audit trail. A write that cannot be audited is refused (the setpoint does not change) and a server
   without an audit sink denies every write. This is stricter than the HTTP and DCMD surfaces, which write first and
   audit afterwards.
+- **Accepted** (#197): when the PLC rejects an audited write, a second event records `outcome=failed` and the reason,
+  so the earlier `allow` does not read as a changed setpoint. If that event cannot be stored it is only logged.
 - **Operational security**: deployments that expose OPC UA writes to a network should use
   `securityMode: Sign` or `SignAndEncrypt` with real certificates. This change does not enforce that recommendation
   or emit a dedicated warning; with `securityMode: None`, any client able to reach the port can write opted-in tags.
@@ -67,9 +69,40 @@ audit event records `source=opcua` with an empty actor, exactly like DCMD.
   mapping as a *third* gate in `AuthorizeOPCUA`, keeping `opcua_write_enabled` as the surface-level opt-in; the
   per-tag flag does not need to be removed.
 
+## Amendment 2026-12-26: authenticated sessions (#201)
+
+The text above describes the gateway when OPC UA had no identity. This is what changed, and why.
+
+**What changed**
+
+- A client may sign in with the username and password of a gateway user, on `SignAndEncrypt` only. Anonymous access
+  stays on by default and can be turned off with `opcua.allowAnonymous: false`.
+- The third gate foreseen under *Revisit* exists: a session with a user also needs the Write ACL rule for the user's
+  current role (`AuthorizeOPCUAUser`). An anonymous session keeps the two tag gates.
+- Audit events of OPC UA writes carry the username (empty when anonymous) and the client's IP address.
+- A session gate in front of gopcua requires an activated session, bound to its secure channel, for everything but
+  discovery, and ends sessions whose user was deleted, changed password or had their sessions ended.
+- Trusted client certificates were not implemented: the issue accepted either option.
+
+**Why**
+
+Anyone who reached the port could read every tag and write the opted-in ones, and the trail did not say who. Reading
+gopcua showed it was weaker than this ADR assumed: it checked no session, ignored the identity token and accepted a
+channel without security whatever the configured mode. v0.9.5 (ADR-0005) enforces the channel security; the session
+and identity rules are the gateway's.
+
+**Consequences**
+
+- With `allowAnonymous: true` the ACL restricts nothing: a user denied by a rule can connect anonymously and write an
+  opted-in tag. Only `allowAnonymous: false` makes the roles effective.
+- The client certificate of a secured channel is not checked against a trust list and identifies nobody.
+- The gate relies on private state of gopcua; an upgrade that moves it makes the server fail to start.
+- `Sign` installations have no usernames: they stay anonymous.
+
 ## References
 
+- Issue #201 — `feat(opcua): authenticate OPC UA clients`
 - Issue #58 — `feat(opcua): wire OPC UA write surface through the write guard`
-- ADR-0005 — OPC UA library (`gopcua/opcua` v0.8.0)
+- ADR-0005 — OPC UA library (`gopcua/opcua`)
 - `openspec/specs/tag-write-acl/spec.md` — the shared enforcement core and its audit contract
 - `openspec/changes/archive/2026-12-26-opcua-write-surface/` — proposal, design and spec deltas

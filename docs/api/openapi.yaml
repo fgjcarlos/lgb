@@ -3,7 +3,7 @@ info:
   title: LGB Gateway API
   # Version of the API contract, not of the gateway release: raise it when the
   # contract changes.
-  version: 0.7.0
+  version: 0.8.0
   description: |
     REST and realtime API surface for the LGB industrial IoT gateway.
 
@@ -50,6 +50,27 @@ components:
           type: integer
         count:
           type: integer
+
+    AuditEvent:
+      type: object
+      required: [timestamp, action]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        action:
+          type: string
+          example: tag.write
+        username:
+          type: string
+          description: Actor. Absent when there is none, as for DCMD and anonymous OPC UA writes.
+        target_id:
+          type: integer
+        detail:
+          type: string
+          example: plc=Silo-1 tag=Feed.Rate value=1 outcome=failed source=opcua reason=timeout
+        ip:
+          type: string
 
     ErrorResponse:
       type: object
@@ -324,10 +345,10 @@ components:
           default: false
           description: >
             Per-tag opt-in for OPC UA writes. When false (the default), OPC UA writes
-            to this tag are denied — independent of the role×tag ACL, which the OPC UA
-            surface never consults. A write via OPC UA requires both writable=true and
-            opcua_write_enabled=true; the master writable switch still applies to every
-            surface.
+            to this tag are denied, whatever the role×tag ACL says. A write via OPC UA
+            requires both writable=true and opcua_write_enabled=true and, for a
+            session signed in as a user, an ACL rule for the user's role. Anonymous
+            sessions have no ACL check.
         deadband:
           type: object
           description: >
@@ -512,7 +533,7 @@ components:
 
     ACLRule:
       type: object
-      required: [id, role, plc, tag, allow_write]
+      required: [id, role, plc, tag, allow_write, stale]
       properties:
         id:
           type: integer
@@ -532,6 +553,11 @@ components:
           type: boolean
           default: false
           description: Whether the role may write this tag on this PLC via the HTTP write endpoint.
+        stale:
+          type: boolean
+          description: |
+            The rule's PLC, or its tag in that PLC, does not exist. Computed on
+            each request; false when the gateway has no PLC store.
 
     ACLRuleRequest:
       type: object
@@ -663,9 +689,10 @@ paths:
       summary: Re-issue a JWT for the current session
       description: >-
         Requires a live session; returns a fresh token with the user's current
-        name and role. A session ends when its token expires, its user is
-        deleted or the user's password changes; every authenticated endpoint
-        then answers 401.
+        name and role. The new token belongs to the same session. A session
+        ends when its token expires, it is signed out, its user is deleted, the
+        user's password changes or an admin ends the user's sessions; every
+        authenticated endpoint then answers 401.
       responses:
         "200":
           description: New token issued.
@@ -682,15 +709,25 @@ paths:
 
   /api/auth/logout:
     post:
-      summary: Clear the session cookie
+      summary: Sign out
       description: >-
-        Asks the browser to drop the session cookie. The token itself stays
-        valid until it expires, its user is deleted or the password changes.
+        Revokes the session and asks the browser to drop the session cookie.
+        Every token of this session is rejected from then on, over header or
+        cookie, including those obtained by refreshing it. The user's other
+        sessions keep working. Open tag streams of the session are closed.
       responses:
         "204":
-          description: Cookie cleared.
+          description: Session revoked and cookie cleared.
         "401":
           description: Missing, expired, or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: >-
+            The session could not be revoked. The cookie is cleared, but the
+            token is still valid.
           content:
             application/json:
               schema:
@@ -879,8 +916,8 @@ paths:
           description: |
             WebSocket close code 4001 — authentication failed. Sent when no auth
             frame is received within 5 seconds, the token is missing/invalid, or
-            the session ends while streaming (user deleted, password changed or
-            token expired).
+            the session ends while streaming (user deleted, password changed,
+            signed out, sessions ended or token expired).
 
   /api/historian/query:
     get:
@@ -1027,6 +1064,96 @@ paths:
                       $ref: "#/components/schemas/Mapping"
         "401":
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/audit:
+    get:
+      summary: List audit events
+      description: >
+        Admin only. Newest first, from the active audit file and the rotated ones.
+        There is no total count. Damaged lines are skipped.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          description: Oldest event time, inclusive.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Newest event time, inclusive.
+          schema:
+            type: string
+            format: date-time
+        - name: username
+          in: query
+          description: Exact actor name.
+          schema:
+            type: string
+        - name: action
+          in: query
+          description: Exact action, such as `tag.write` or `login`.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: One page of events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEvent"
+                  pagination:
+                    type: object
+                    required: [limit, offset, has_more]
+                    properties:
+                      limit:
+                        type: integer
+                      offset:
+                        type: integer
+                      has_more:
+                        type: boolean
+        "400":
+          description: Invalid from, to, limit or offset.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Caller is not an admin.
+        "500":
+          description: The audit files could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Audit log not configured.
           content:
             application/json:
               schema:
@@ -1219,6 +1346,33 @@ paths:
           description: Password updated.
         "400":
           description: Invalid body.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Caller is not an admin.
+        "404":
+          description: User not found.
+
+  /api/users/{id}/sessions:
+    delete:
+      summary: End all the sessions of a user
+      description: >-
+        Admin only. Every token issued to the user so far is rejected,
+        including the caller's own when ending their own sessions. The user can
+        sign in again. Open tag streams are closed. Audited as
+        `user.sessions_end`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "204":
+          description: Sessions ended.
+        "400":
+          description: Invalid id.
         "401":
           description: Missing or invalid bearer token.
         "403":
@@ -1735,6 +1889,45 @@ paths:
           description: Caller is not an admin.
         "409":
           description: A rule for the same (role, plc, tag) already exists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/acl/rules/stale:
+    delete:
+      summary: Delete every stale ACL rule
+      description: |
+        Admin only. Recomputes the rules whose PLC or tag does not exist and
+        deletes them in one transaction. Emits one `acl.delete` audit event per
+        deleted rule, marked `stale=true`.
+      responses:
+        "200":
+          description: Stale rules deleted (`deleted` is 0 when there were none).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [deleted]
+                    properties:
+                      deleted:
+                        type: integer
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Caller is not an admin.
+        "500":
+          description: The PLCs or rules could not be read or deleted; nothing was deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: The gateway has no PLC store.
           content:
             application/json:
               schema:

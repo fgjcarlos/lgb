@@ -29,7 +29,7 @@ const (
 	SourceDCMD
 
 	// SourceOPCUA is a write via the OPC UA server. Requires Writable=true
-	// AND OPCUAEnabled=true. No ACL lookup, no identity check.
+	// AND OPCUAEnabled=true, plus an ACL row when the session has a user.
 	SourceOPCUA
 )
 
@@ -43,8 +43,8 @@ type TagMeta struct {
 	DCMDEnabled bool
 
 	// OPCUAEnabled is the per-tag OPC UA opt-in. Only relevant for
-	// SourceOPCUA. The OPC UA server runs anonymous user tokens, so this
-	// flag — not an identity check — is the whole authorization decision.
+	// SourceOPCUA. For an anonymous session this flag, with Writable, is the
+	// whole authorization decision.
 	OPCUAEnabled bool
 }
 
@@ -152,16 +152,16 @@ func (g *Guard) AuthorizeDCMD(ctx context.Context, plcName, tagName string) Deci
 	return Decision{Allowed: true}
 }
 
-// AuthorizeOPCUA enforces the OPC UA write gate. There is NO actor, NO role,
-// and NO ACL lookup for this path — the OPC UA server runs anonymous user
-// tokens, so there is no principal to authorize.
+// AuthorizeOPCUA enforces the write gate of an anonymous OPC UA session. There
+// is NO actor, NO role, and NO ACL lookup: there is no principal to authorize.
+// A session with a user goes through AuthorizeOPCUAUser.
 //
 // Gate 1 — master switch: if tag.Writable == false, deny immediately.
 // Gate 2 — OPC UA flag: if tag.OPCUAEnabled == false, deny.
 //
-// aclStore is NEVER consulted for this path. An operator-level HTTP ACL row
-// granting write on a tag does NOT enable OPC UA writes, and dcmd_enabled does
-// NOT enable OPC UA writes.
+// aclStore is NEVER consulted here. An operator-level HTTP ACL row granting
+// write on a tag does NOT enable anonymous OPC UA writes, and dcmd_enabled
+// does NOT enable OPC UA writes.
 //
 // Requirements: TWA-ENFORCE-2.1 (OPC UA scenarios), TWA-OPCUA-3.3.
 func (g *Guard) AuthorizeOPCUA(ctx context.Context, plcName, tagName string) Decision {
@@ -172,6 +172,21 @@ func (g *Guard) AuthorizeOPCUA(ctx context.Context, plcName, tagName string) Dec
 
 	if !meta.OPCUAEnabled {
 		return Decision{Allowed: false, Reason: "opcua not enabled"}
+	}
+
+	return Decision{Allowed: true}
+}
+
+// AuthorizeOPCUAUser enforces the write gate of an OPC UA session with a user:
+// the two tag gates of AuthorizeOPCUA and, third, the ACL rule of the role.
+func (g *Guard) AuthorizeOPCUAUser(ctx context.Context, actor Actor, plcName, tagName string) Decision {
+	if d := g.AuthorizeOPCUA(ctx, plcName, tagName); !d.Allowed {
+		return d
+	}
+
+	allowed, err := g.acl.CanWrite(ctx, string(actor.Role), plcName, tagName)
+	if err != nil || !allowed {
+		return Decision{Allowed: false, Reason: "acl deny"}
 	}
 
 	return Decision{Allowed: true}

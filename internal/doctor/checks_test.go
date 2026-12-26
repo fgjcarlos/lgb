@@ -197,7 +197,7 @@ func TestPLCReachableCheck_Timeout(t *testing.T) {
 }
 
 // TestDefault_WithPLCs_RegistersCheck verifies that Default(cfg) with one PLC
-// registers 6 checks total (5 baseline + 1 plc-reachable). (PLC-DOC-1.5)
+// registers 7 checks total (6 baseline + 1 plc-reachable). (PLC-DOC-1.5)
 func TestDefault_WithPLCs_RegistersCheck(t *testing.T) {
 	cfg := testutil.MinimalConfig(t)
 	cfg.PLCs = []config.PLC{
@@ -207,8 +207,8 @@ func TestDefault_WithPLCs_RegistersCheck(t *testing.T) {
 	r := Default(cfg)
 	checks := r.Checks()
 
-	if len(checks) != 6 {
-		t.Errorf("expected 6 checks with one PLC, got %d", len(checks))
+	if len(checks) != 7 {
+		t.Errorf("expected 7 checks with one PLC, got %d", len(checks))
 	}
 	// Last check must be the plc-reachable check for plc-a.
 	last := checks[len(checks)-1]
@@ -219,7 +219,7 @@ func TestDefault_WithPLCs_RegistersCheck(t *testing.T) {
 }
 
 // TestDefault_NoPLCs_NoCheckRegistered verifies that Default(cfg) with no PLCs
-// registers exactly 5 checks. (PLC-DOC-1.5)
+// registers exactly 6 checks. (PLC-DOC-1.5)
 func TestDefault_NoPLCs_NoCheckRegistered(t *testing.T) {
 	cfg := testutil.MinimalConfig(t)
 	cfg.PLCs = nil
@@ -227,8 +227,8 @@ func TestDefault_NoPLCs_NoCheckRegistered(t *testing.T) {
 	r := Default(cfg)
 	checks := r.Checks()
 
-	if len(checks) != 5 {
-		t.Errorf("expected 5 checks with no PLCs, got %d", len(checks))
+	if len(checks) != 6 {
+		t.Errorf("expected 6 checks with no PLCs, got %d", len(checks))
 	}
 }
 

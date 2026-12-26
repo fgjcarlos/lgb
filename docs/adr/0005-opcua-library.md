@@ -1,4 +1,4 @@
-# ADR-0005: OPC UA library — `gopcua/opcua` v0.8.0 + mandatory Phase 1 spike; `awcullen/opcua` named contingency
+# ADR-0005: OPC UA library — `gopcua/opcua` + mandatory Phase 1 spike; `awcullen/opcua` named contingency
 
 **Date**: 2026-05-23
 **Status**: Accepted (spike passed 2026-05-27)
@@ -34,9 +34,15 @@ LGB will act as an OPC UA server (or client bridge) exposing PLC tag data. The l
 
 The server API (`server.New`, `server.Start`, `server.NewNodeNameSpace`, `AddNewVariableStringNode`) works correctly with dynamic value functions for tag reads.
 
+## Upgrade to v0.9.5 (2026-12-26)
+
+The pinned version is now v0.9.5. The v0.8.0 server could not open a `Sign` or `SignAndEncrypt` channel, and it
+accepted unsecured channels whatever the configured mode; v0.9.5 fixes both. It is a security release with no API
+break and no new dependencies (#201).
+
 ## Consequences
 
-- **Accepted**: `gopcua/opcua` v0.8.0 is confirmed pure-Go and used for production.
+- **Accepted**: `gopcua/opcua` is confirmed pure-Go and used for production.
 - **Monitor**: `gopcua/opcua` upstream releases for security fixes.
 - **Contingency**: `awcullen/opcua` remains as fallback if gopcua develops CGo dependencies in future versions.
 

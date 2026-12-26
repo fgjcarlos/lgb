@@ -32,6 +32,14 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
+	if cfg.SecurityMode != ua.MessageSecurityModeNone {
+		server, err := serverSecurity(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		opts = append(opts, server)
+	}
+
 	client, err := opcua.NewClient(cfg.Endpoint, opts...)
 	if err != nil {
 		return fmt.Errorf("create client for %q: %w", cfg.Endpoint, err)
@@ -68,4 +76,21 @@ func run() error {
 	}
 	fmt.Println(response.Results[0].Value.Value())
 	return nil
+}
+
+// serverSecurity takes the server certificate, which a secured channel is
+// encrypted to, from the endpoint offering the configured mode and policy.
+// Discovery is not authenticated: see the README.
+func serverSecurity(ctx context.Context, cfg clientConfig) (opcua.Option, error) {
+	endpoints, err := opcua.GetEndpoints(ctx, cfg.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("get endpoints of %s: %w", cfg.Endpoint, err)
+	}
+	for _, ep := range endpoints {
+		if ep.SecurityMode == cfg.SecurityMode && ep.SecurityPolicyURI == cfg.SecurityPolicy {
+			return opcua.SecurityFromEndpoint(ep, ua.UserTokenTypeAnonymous), nil
+		}
+	}
+	return nil, fmt.Errorf("%s offers no %s endpoint with %s",
+		cfg.Endpoint, cfg.SecurityMode, cfg.SecurityPolicy)
 }

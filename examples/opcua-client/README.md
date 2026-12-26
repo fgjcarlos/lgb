@@ -36,16 +36,16 @@ go run ./examples/opcua-client
 
 The LGB server exposes its certificate-backed endpoint as `Basic256Sha256` (see `internal/opcua/server.go`), which is why that policy is the default for `Sign` and `SignAndEncrypt`. For production:
 
-- Configure the server for its certificate-backed mode (`opcua.securityMode`, `opcua.certFile`, `opcua.keyFile`) and provision the client certificate in the server's trust list.
-- Provision the server certificate for this client's trust store. **`gopcua` v0.8.0, the version pinned in `go.mod`, applies the configured security mode and policy but does not itself validate the server certificate chain or hostname**, so signing and encryption do not prove that the server is the intended one. Verify the server certificate, its application URI and hostname in your own tooling before relying on this sample, and treat the sample's configuration as a starting point rather than a complete production client.
+- Configure the server for its certificate-backed mode (`opcua.securityMode`, `opcua.certFile`, `opcua.keyFile`). LGB keeps no trust list of client certificates.
+- The client takes the server certificate from the unauthenticated endpoint discovery. **`gopcua` v0.9.5, the version pinned in `go.mod`, does not validate the server certificate chain or hostname**, so signing and encryption do not prove that the server is the intended one. Verify the server certificate, its application URI and hostname in your own tooling before relying on this sample, and treat the sample's configuration as a starting point rather than a complete production client.
 - Keep the private key outside the repository, readable only by the account running the client.
-- Use a least-privilege read-only user if the deployed server has user authentication enabled. Do not assume this anonymous example server supports user accounts: do not add a username/password to it unless authentication has been explicitly configured.
+- The sample connects anonymously: it cannot connect to a server with `opcua.allowAnonymous: false`. To sign in as a user (on `SignAndEncrypt` only), add `opcua.AuthUsername` and ask `SecurityFromEndpoint` for `ua.UserTokenTypeUserName`; use a `viewer` user for a read-only client.
 
 ## What this example was and was not exercised against
 
-There is no OPC UA server in this repository's test environment, so **no security mode was verified against a live server here**: neither `None` nor `Sign`/`SignAndEncrypt` was run end to end, and no live handshake, certificate validation, or session was observed.
+`live_test.go` reads a tag from an in-process LGB server in `None`, `Sign` and `SignAndEncrypt`. No third-party server or client was tried, and no certificate validation.
 
-What the unit tests in `config_test.go` do cover:
+What the unit tests in `config_test.go` cover:
 
 - selection of mode and policy from the environment, including the default policy per mode and the canonical policy URI form;
 - acceptance of `None` for loopback endpoints (`127.0.0.1`, `127.0.0.2`, `localhost`, `::1`) and refusal for private, public, IPv6 and wildcard hosts;

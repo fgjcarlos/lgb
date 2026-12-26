@@ -219,6 +219,7 @@ func (s *Server) handleCreatePLC(w http.ResponseWriter, r *http.Request) {
 			Action:   "plc.create",
 			Username: actorFromContext(r),
 			Detail:   p.Name,
+			IP:       s.clientAddr(r),
 		})
 	}
 
@@ -271,6 +272,7 @@ func (s *Server) handleUpdatePLC(w http.ResponseWriter, r *http.Request) {
 			Action:   "plc.update",
 			Username: actorFromContext(r),
 			Detail:   name,
+			IP:       s.clientAddr(r),
 		})
 	}
 
@@ -344,6 +346,7 @@ func (s *Server) handleDeletePLC(w http.ResponseWriter, r *http.Request) {
 			Action:   "plc.delete",
 			Username: actorFromContext(r),
 			Detail:   name,
+			IP:       s.clientAddr(r),
 		})
 	}
 
@@ -361,5 +364,6 @@ func (s *Server) auditACLCascade(r *http.Request, action, detail string, rules i
 		Action:   action,
 		Username: actorFromContext(r),
 		Detail:   fmt.Sprintf("%s rules=%d", detail, rules),
+		IP:       s.clientAddr(r),
 	})
 }

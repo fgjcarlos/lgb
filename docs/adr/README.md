@@ -15,7 +15,7 @@ For new ADRs, copy `0000-template.md` and fill in each section. Number sequentia
 | 0002 | [0002-config-loader.md](0002-config-loader.md) | Config loader — koanf v2 with `LGB_{SECTION}_{FIELD}` env overlay | Accepted |
 | 0003 | [0003-logging.md](0003-logging.md) | Logging — `log/slog` (stdlib) | Accepted |
 | 0004 | [0004-plc-driver.md](0004-plc-driver.md) | PLC driver — `danomagnum/gologix` v0.41.0-beta | Accepted |
-| 0005 | [0005-opcua-library.md](0005-opcua-library.md) | OPC UA library — `gopcua/opcua` v0.8.0 + mandatory Phase 1 spike | Accepted |
+| 0005 | [0005-opcua-library.md](0005-opcua-library.md) | OPC UA library — `gopcua/opcua` + mandatory Phase 1 spike | Accepted |
 | 0006 | [0006-mqtt-sparkplug.md](0006-mqtt-sparkplug.md) | MQTT + Sparkplug B — `paho.mqtt.golang` v1.5.1 + project-owned `internal/sparkplug` | Accepted |
 | 0007 | [0007-historian.md](0007-historian.md) | Historian — `modernc.org/sqlite` v1.50.1 (pure-Go) | Accepted |
 | 0008 | [0008-backups.md](0008-backups.md) | Backups — `restic` v0.18.0 as subprocess with `--json` | Accepted |

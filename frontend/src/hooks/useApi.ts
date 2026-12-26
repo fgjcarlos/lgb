@@ -190,6 +190,45 @@ export function useUsers(
   });
 }
 
+export interface AuditEventRow {
+  timestamp: string;
+  action: string;
+  username?: string;
+  target_id?: number;
+  detail?: string;
+  ip?: string;
+}
+
+export interface AuditFilters {
+  from?: string;
+  to?: string;
+  username?: string;
+  action?: string;
+}
+
+export function useAuditEvents(
+  filters: AuditFilters,
+  page: { limit: number; offset: number },
+): UseQueryResult<
+  { data: AuditEventRow[]; pagination: { limit: number; offset: number; has_more: boolean } },
+  ApiError | Error
+> {
+  const { getWsToken } = useAuth();
+  return useQuery({
+    queryKey: ["audit", filters, page],
+    queryFn: () => {
+      const search = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value) search.set(name, value);
+      }
+      search.set("limit", String(page.limit));
+      search.set("offset", String(page.offset));
+      return apiFetch(`/api/audit?${search.toString()}`, {});
+    },
+    enabled: !!getWsToken,
+  });
+}
+
 export interface BackupRestoreStatus {
   status: "idle" | "running" | "succeeded" | "failed";
   snapshot_id?: string;
@@ -303,7 +342,11 @@ export function useCreatePLC(): UseMutationResult<
         
         body: JSON.stringify(plc),
       }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["plcs"] }),
+    onSuccess: () => {
+      // A new PLC can make stale rules match again.
+      queryClient.invalidateQueries({ queryKey: ["acl"] });
+      return queryClient.invalidateQueries({ queryKey: ["plcs"] });
+    },
   });
 }
 
@@ -422,6 +465,7 @@ export interface ACLRule {
   plc: string;
   tag: string;
   allow_write: boolean;
+  stale: boolean; // its PLC or tag does not exist
 }
 
 export interface ACLRuleInput {
@@ -493,6 +537,21 @@ export function useDeleteACLRule(): UseMutationResult<
         
       }),
     // Re-read on failure too, so the matrix always shows what the server holds.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["acl"] }),
+  });
+}
+
+export function useDeleteStaleACLRules(): UseMutationResult<
+  { data: { deleted: number } },
+  ApiError | Error,
+  void
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<{ data: { deleted: number } }>("/api/acl/rules/stale", {
+        method: "DELETE",
+      }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["acl"] }),
   });
 }

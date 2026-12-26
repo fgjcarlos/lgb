@@ -50,6 +50,7 @@ type Config struct {
 	Backup    BackupSection    `koanf:"backup"`
 	OPCUA     OPCUASection     `koanf:"opcua"`
 	PLCs      []PLC            `koanf:"plcs"`
+	Audit     AuditSection     `koanf:"audit"`
 
 	ChangeOnValue ChangeOnValueSection `koanf:"changeOnValue"`
 }
@@ -62,6 +63,22 @@ type OPCUASection struct {
 	SecurityMode string `koanf:"securityMode"`
 	CertFile     string `koanf:"certFile"`
 	KeyFile      string `koanf:"keyFile"`
+	// AllowAnonymous lets clients in without credentials. The loader defaults
+	// it to true, so that existing installations keep working.
+	AllowAnonymous bool `koanf:"allowAnonymous"`
+}
+
+// DefaultAuditMaxSizeMB applies when audit.maxSizeMB is absent or 0.
+const DefaultAuditMaxSizeMB = 10
+
+const maxAuditSizeMB = 1024
+
+// AuditSection holds the rotation and retention of the audit trail (#197).
+type AuditSection struct {
+	// MaxSizeMB is the size at which the audit file is rotated.
+	MaxSizeMB int `koanf:"maxSizeMB"`
+	// RetentionDays is the minimum time rotated events are kept; 0 keeps them forever.
+	RetentionDays int `koanf:"retentionDays"`
 }
 
 // GatewaySection holds gateway-level settings.
@@ -305,6 +322,10 @@ func (c *Config) Validate() error {
 		default:
 			violations = append(violations, errorf("opcua.securityMode: %q is not one of None|Sign|SignAndEncrypt: %w", c.OPCUA.SecurityMode, ErrConfigInvalid))
 		}
+		// Passwords are only accepted encrypted, so anything less would lock everyone out.
+		if !c.OPCUA.AllowAnonymous && c.OPCUA.SecurityMode != "SignAndEncrypt" {
+			violations = append(violations, errorf("opcua.allowAnonymous: false requires opcua.securityMode SignAndEncrypt, got %q: %w", c.OPCUA.SecurityMode, ErrConfigInvalid))
+		}
 	}
 
 	if n := len(c.Server.MetricsToken); n > 0 && n < minMetricsTokenLen {
@@ -339,6 +360,14 @@ func (c *Config) Validate() error {
 		violations = append(violations, errorf("historian.retentionDays: must be a positive integer, got %d: %w", c.Historian.RetentionDays, ErrConfigInvalid))
 	} else if c.Historian.RetentionDays > MaxRetentionDays {
 		violations = append(violations, errorf("historian.retentionDays: must be at most %d, got %d: %w", MaxRetentionDays, c.Historian.RetentionDays, ErrConfigInvalid))
+	}
+
+	// 0 is what a config built without Load has: it means the default size.
+	if n := c.Audit.MaxSizeMB; n < 0 || n > maxAuditSizeMB {
+		violations = append(violations, errorf("audit.maxSizeMB: must be between 1 and %d, got %d: %w", maxAuditSizeMB, n, ErrConfigInvalid))
+	}
+	if n := c.Audit.RetentionDays; n < 0 || n > MaxRetentionDays {
+		violations = append(violations, errorf("audit.retentionDays: must be between 0 and %d, got %d: %w", MaxRetentionDays, n, ErrConfigInvalid))
 	}
 
 	// backup.interval must be a valid positive duration when repos are configured.

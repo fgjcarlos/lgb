@@ -100,6 +100,36 @@ describe("Users", () => {
     expect(JSON.parse(init.body)).toEqual({ password: "correct-horse-1" });
   });
 
+  it.each([
+    ["bob", 2, false],
+    ["root", 1, true],
+  ])("ends the sessions of %s after confirmation", async (name, id, signsOut) => {
+    logout.mockClear();
+    fetchMock.mockImplementation(async (_path: string, init?: RequestInit) =>
+      init?.method === "DELETE"
+        ? new Response(null, { status: 204 })
+        : json({ data: [{ ...bob, id, username: name }], pagination: { limit: 100, offset: 0, count: 1 } }),
+    );
+    const deletes = () => fetchMock.mock.calls.filter(([, i]) => i?.method === "DELETE");
+    renderPage();
+    const button = await screen.findByRole("button", { name: `End sessions of ${name}` });
+
+    await userEvent.click(button);
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(deletes()).toHaveLength(0);
+
+    await userEvent.click(button);
+    await userEvent.click(await screen.findByRole("button", { name: "End sessions" }));
+    await waitFor(() => expect(deletes()).toHaveLength(1));
+    expect(deletes()[0][0]).toBe(`/api/users/${id}/sessions`);
+    if (signsOut) {
+      await waitFor(() => expect(logout).toHaveBeenCalledOnce());
+    } else {
+      expect(await screen.findByText("Sessions ended.")).toBeInTheDocument();
+      expect(logout).not.toHaveBeenCalled();
+    }
+  });
+
   it("pages through more users than one page holds", async () => {
     total = 150;
     renderPage();

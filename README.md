@@ -43,7 +43,7 @@ See [ROADMAP.md](./ROADMAP.md) for the phases and [docs/adr](./docs/adr/) for th
 - **Open IIoT standards on the gateway side.** OPC UA and MQTT Sparkplug B as published specs, no vendor lock-in on the consumer side.
 - **Edge-first.** Pure-Go binary, no CGo, runs on Raspberry Pi as well as on a server.
 - **Multi-platform from day one.** Docker first, native binaries for Linux / Windows / macOS / ARM with the same code.
-- **Security as a product requirement.** Bcrypt password hashing, JWT sessions, per-tag write ACLs, audit trail, TLS.
+- **Security as a product requirement.** Bcrypt password hashing, JWT sessions, per-tag write ACLs, a rotated and searchable [audit trail](docs/deployment.md#audit-trail), TLS.
 - **Industrial-friendly operations.** Clear diagnostics, hot-reload of PLC connections without restart, integrity-checked backups.
 
 ---
@@ -64,14 +64,15 @@ LGB stays intentionally focused:
 
 - Up to ~10 ControlLogix / CompactLogix PLCs in a single gateway instance
 - EtherNet/IP (CIP) driver via `gologix`, with Multi-Service Packet batching
-- OPC UA server (bidirectional) via `gopcua/opcua`
+- OPC UA server (bidirectional) via `gopcua/opcua`, anonymous or with the gateway's users
 - MQTT Sparkplug B Edge Node (bidirectional) via `eclipse/paho.mqtt.golang` and a project-owned Sparkplug protocol layer
 - Visual PLC connection management with hot-reload (add / remove a PLC without restart)
 - Tag mapping editor with explicit writable ACL per tag
+- Write rules left over from removed PLCs or tags are flagged, deletable together, and reported by `lgb doctor`
 - Audit trail for writes and administrative actions
 - Local historian on SQLite (`modernc.org/sqlite`, pure Go)
 - Backup module with `restic`: multi-repo, retention policies, schedules, restore from UI
-- First admin user from environment variables, JWT auth and role-based access (admin / operator / viewer)
+- First admin user from environment variables, JWT auth with revocable sessions, role-based access (admin / operator / viewer) and user management from the web UI or `lgb users`
 - REST API and WebSocket channel for the web UI
 - Docker Compose deployment + native binary builds
 
@@ -204,6 +205,15 @@ Generate a suitable value with:
 ```sh
 openssl rand -hex 32
 ```
+
+### OPC UA access
+
+The OPC UA server accepts **anonymous clients by default**. Set
+`opcua.allowAnonymous: false` with `securityMode: SignAndEncrypt` to require the
+username and password of a gateway user. See
+[OPC UA access](docs/deployment.md#opc-ua-access) for what each role can do,
+client setup, and what changes when upgrading a `Sign` or `SignAndEncrypt`
+installation.
 
 ### Checking the configuration
 

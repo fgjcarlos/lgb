@@ -10,6 +10,7 @@ package opcua
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"strings"
@@ -115,7 +116,7 @@ func (a *recordingAudit) all() []auth.AuditEvent {
 // "Feed.Rate" (Float) and "Emergency.Stop" (Boolean).
 func writeTestConfig() *config.Config {
 	return &config.Config{
-		OPCUA: config.OPCUASection{Enabled: true, Host: "127.0.0.1", Port: 0, SecurityMode: "None"},
+		OPCUA: config.OPCUASection{Enabled: true, Host: "127.0.0.1", Port: 0, SecurityMode: "None", AllowAnonymous: true},
 		PLCs: []config.PLC{{
 			Name: "Silo-1",
 			Tags: []config.TagDef{
@@ -207,7 +208,7 @@ func TestHandleWriteRequest_Allowed_WritesThroughGuardAndAudits(t *testing.T) {
 
 	srv := newWriteTestServer(t, writeTestConfig(), guardedOptions(meta, acl, writer, audit))
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5), Caller{})
 
 	if len(resp.Results) != 1 {
 		t.Fatalf("Results len = %d; want 1", len(resp.Results))
@@ -268,7 +269,7 @@ func TestHandleWriteRequest_NotOptedIn_DeniedAndAudited(t *testing.T) {
 
 	srv := newWriteTestServer(t, writeTestConfig(), guardedOptions(meta, acl, writer, audit))
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5), Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadUserAccessDenied {
 		t.Fatalf("status = %v; want %v (StatusBadUserAccessDenied)", resp.Results, ua.StatusBadUserAccessDenied)
@@ -311,7 +312,7 @@ func TestHandleWriteRequest_NotWritable_DeniedAndAudited(t *testing.T) {
 
 	srv := newWriteTestServer(t, writeTestConfig(), guardedOptions(meta, acl, writer, audit))
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Emergency.Stop", true))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Emergency.Stop", true), Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadUserAccessDenied {
 		t.Fatalf("status = %v; want %v (StatusBadUserAccessDenied)", resp.Results, ua.StatusBadUserAccessDenied)
@@ -354,7 +355,7 @@ func TestHandleWriteRequest_UnknownNode_Rejected(t *testing.T) {
 			Value:       opcserver.DataValueFromValue(1.0),
 		}},
 	}
-	resp := srv.HandleWriteRequest(req)
+	resp := srv.HandleWriteRequest(req, Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadNodeIDUnknown {
 		t.Fatalf("status = %v; want %v (StatusBadNodeIDUnknown)", resp.Results, ua.StatusBadNodeIDUnknown)
@@ -388,7 +389,7 @@ func TestHandleWriteRequest_UnknownTagInKnownNamespace_Rejected(t *testing.T) {
 			Value:       opcserver.DataValueFromValue(1.0),
 		}},
 	}
-	resp := srv.HandleWriteRequest(req)
+	resp := srv.HandleWriteRequest(req, Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadNodeIDUnknown {
 		t.Fatalf("status = %v; want %v (StatusBadNodeIDUnknown)", resp.Results, ua.StatusBadNodeIDUnknown)
@@ -421,7 +422,7 @@ func TestHandleWriteRequest_BadAttributeID_Rejected(t *testing.T) {
 			Value:       opcserver.DataValueFromValue("nope"),
 		}},
 	}
-	resp := srv.HandleWriteRequest(req)
+	resp := srv.HandleWriteRequest(req, Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadAttributeIDInvalid {
 		t.Fatalf("status = %v; want %v (StatusBadAttributeIDInvalid)", resp.Results, ua.StatusBadAttributeIDInvalid)
@@ -449,7 +450,7 @@ func TestHandleWriteRequest_TypeMismatch_DeniedAndAudited(t *testing.T) {
 	srv := newWriteTestServer(t, writeTestConfig(), guardedOptions(meta, acl, writer, audit))
 
 	// Feed.Rate is declared Float — a string is not convertible.
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", "not-a-number"))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", "not-a-number"), Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadTypeMismatch {
 		t.Fatalf("status = %v; want %v (StatusBadTypeMismatch)", resp.Results, ua.StatusBadTypeMismatch)
@@ -513,7 +514,7 @@ func TestHandleWriteRequest_ConversionToDeclaredType(t *testing.T) {
 			audit := &recordingAudit{}
 
 			srv := newWriteTestServer(t, cfg, guardedOptions(meta, acl, writer, audit))
-			resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "T", tc.written))
+			resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "T", tc.written), Caller{})
 
 			if len(resp.Results) != 1 || resp.Results[0] != ua.StatusOK {
 				t.Fatalf("status = %v; want %v (StatusOK)", resp.Results, ua.StatusOK)
@@ -535,9 +536,8 @@ func TestHandleWriteRequest_ConversionToDeclaredType(t *testing.T) {
 // ─── TWA-OPCUA-3.3 step 6: PLC write error ──────────────────────────────────
 
 // TestHandleWriteRequest_WriteError_InternalErrorAndAudited verifies that a
-// PLC write failure is answered with ua.StatusBadInternalError. The attempt's
-// single audit event was persisted before the write, so it records the allowed
-// decision and no second event is emitted.
+// PLC write failure is answered with ua.StatusBadInternalError and leaves two
+// events: the allow persisted before the write, then the failure.
 // (TWA-OPCUA-3.3 step 6)
 func TestHandleWriteRequest_WriteError_InternalErrorAndAudited(t *testing.T) {
 	t.Parallel()
@@ -550,19 +550,56 @@ func TestHandleWriteRequest_WriteError_InternalErrorAndAudited(t *testing.T) {
 
 	srv := newWriteTestServer(t, writeTestConfig(), guardedOptions(meta, acl, writer, audit))
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 1.0))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 1.0), Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadInternalError {
 		t.Fatalf("status = %v; want %v (StatusBadInternalError)", resp.Results, ua.StatusBadInternalError)
 	}
 
 	events := audit.all()
-	if len(events) != 1 {
-		t.Fatalf("expected exactly 1 audit event, got %d", len(events))
+	if len(events) != 2 {
+		t.Fatalf("expected 2 audit events, got %d", len(events))
 	}
-	for _, want := range []string{"outcome=allow", "source=opcua"} {
-		if !strings.Contains(events[0].Detail, want) {
-			t.Errorf("Detail = %q; want it to contain %q", events[0].Detail, want)
+	for i, want := range []string{
+		"plc=Silo-1 tag=Feed.Rate value=1 outcome=allow source=opcua",
+		"plc=Silo-1 tag=Feed.Rate value=1 outcome=failed source=opcua reason=boom",
+	} {
+		if events[i].Action != "tag.write" || events[i].Detail != want {
+			t.Errorf("event %d = %q %q; want tag.write %q", i, events[i].Action, events[i].Detail, want)
+		}
+	}
+}
+
+// failSecondAudit stores the allow event and nothing after it.
+type failSecondAudit struct{ calls int }
+
+func (a *failSecondAudit) Log(auth.AuditEvent) error {
+	a.calls++
+	if a.calls > 1 {
+		return fmt.Errorf("disk full")
+	}
+	return nil
+}
+
+func TestHandleWriteRequest_WriteError_UnstoredFailureIsLogged(t *testing.T) {
+	t.Parallel()
+	meta := &fakeTagMeta{tags: map[string]writeguard.TagMeta{
+		"Silo-1/Feed.Rate": {Writable: true, OPCUAEnabled: true},
+	}}
+	opts := guardedOptions(meta, &countingACL{}, &recordingWriter{err: fmt.Errorf("boom")}, nil)
+	opts.Audit = &failSecondAudit{}
+	srv := newWriteTestServer(t, writeTestConfig(), opts)
+	var logs strings.Builder
+	srv.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 1.0), Caller{})
+
+	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadInternalError {
+		t.Fatalf("status = %v; want StatusBadInternalError", resp.Results)
+	}
+	for _, want := range []string{"level=ERROR", "disk full", "boom", "Feed.Rate"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log = %q; want it to contain %q", logs.String(), want)
 		}
 	}
 }
@@ -579,7 +616,7 @@ func TestHandleWriteRequest_NoGuard_Denied(t *testing.T) {
 
 	srv := newWriteTestServer(t, writeTestConfig(), Options{Writer: writer, Audit: audit})
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5), Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadUserAccessDenied {
 		t.Fatalf("status = %v; want %v (StatusBadUserAccessDenied)", resp.Results, ua.StatusBadUserAccessDenied)
@@ -612,7 +649,7 @@ func TestHandleWriteRequest_NoWriter_Denied(t *testing.T) {
 		Audit: audit,
 	})
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5), Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadUserAccessDenied {
 		t.Fatalf("status = %v; want %v (StatusBadUserAccessDenied)", resp.Results, ua.StatusBadUserAccessDenied)
@@ -642,7 +679,7 @@ func TestHandleWriteRequest_NilAuditSink_Denied(t *testing.T) {
 		Writer: writer,
 	})
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5), Caller{})
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadUserAccessDenied {
 		t.Fatalf("status = %v; want %v (StatusBadUserAccessDenied)", resp.Results, ua.StatusBadUserAccessDenied)
 	}
@@ -668,7 +705,7 @@ func TestHandleWriteRequest_DoesNotMutateReadPath(t *testing.T) {
 
 	srv := newWriteTestServer(t, writeTestConfig(), guardedOptions(meta, acl, writer, audit))
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 99.0))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 99.0), Caller{})
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusOK {
 		t.Fatalf("status = %v; want %v (StatusOK)", resp.Results, ua.StatusOK)
 	}
@@ -943,7 +980,7 @@ func TestHandleWriteRequest_OutOfRangeNumber_DeniedAndAudited(t *testing.T) {
 			audit := &recordingAudit{}
 
 			srv := newWriteTestServer(t, cfg, guardedOptions(meta, acl, writer, audit))
-			resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "T", tc.written))
+			resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "T", tc.written), Caller{})
 
 			if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadTypeMismatch {
 				t.Fatalf("status = %v; want %v (StatusBadTypeMismatch)", resp.Results, ua.StatusBadTypeMismatch)
@@ -982,7 +1019,7 @@ func TestHandleWriteRequest_AuditFailure_NoWriteReachesPLC(t *testing.T) {
 		Audit:  failingAudit{},
 	})
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5), Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadInternalError {
 		t.Fatalf("status = %v; want %v (StatusBadInternalError)", resp.Results, ua.StatusBadInternalError)
@@ -1026,7 +1063,7 @@ func TestHandleWriteRequest_AuditPersistedBeforeWrite(t *testing.T) {
 		Tags:   meta,
 	})
 
-	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5))
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 3.5), Caller{})
 
 	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusOK {
 		t.Fatalf("status = %v; want %v (StatusOK)", resp.Results, ua.StatusOK)

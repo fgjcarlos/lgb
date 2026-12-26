@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,7 +43,17 @@ type User struct {
 	PasswordHash string    `json:"-"`
 	Role         Role      `json:"role"`
 	CreatedAt    time.Time `json:"created_at"`
+	// SessionEpoch is raised to end every session of the user.
+	SessionEpoch int64 `json:"-"`
 }
+
+// AuditDetail describes the user in an audit event. The username is quoted so a
+// crafted name cannot forge extra key=value pairs.
+func (u *User) AuditDetail() string {
+	return fmt.Sprintf("username=%q role=%s", u.Username, u.Role)
+}
+
+const selectUser = `SELECT id, username, password_hash, role, created_at, session_epoch FROM users`
 
 type UserStore struct {
 	db *sql.DB
@@ -102,15 +113,15 @@ func (s *UserStore) Create(ctx context.Context, username, password string, role 
 }
 
 func (s *UserStore) GetByUsername(ctx context.Context, username string) (*User, error) {
-	return s.scanOne(ctx, `SELECT id, username, password_hash, role, created_at FROM users WHERE username = ?`, username)
+	return s.scanOne(ctx, selectUser+` WHERE username = ?`, username)
 }
 
 func (s *UserStore) GetByID(ctx context.Context, id int64) (*User, error) {
-	return s.scanOne(ctx, `SELECT id, username, password_hash, role, created_at FROM users WHERE id = ?`, id)
+	return s.scanOne(ctx, selectUser+` WHERE id = ?`, id)
 }
 
 func (s *UserStore) List(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, username, password_hash, role, created_at FROM users ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, selectUser+` ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +175,36 @@ func (s *UserStore) Delete(ctx context.Context, id int64) error {
 	return s.guardedResult(ctx, id, res, err)
 }
 
+// EndSessions invalidates every token issued to the user so far.
+func (s *UserStore) EndSessions(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE users SET session_epoch = session_epoch + 1 WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
+// revokeSession records a signed-out session until none of its tokens can be
+// valid, and purges the records that reached that point.
+func (s *UserStore) revokeSession(ctx context.Context, sid string, until time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM revoked_sessions WHERE expires_at < ?`, time.Now().Unix()); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO revoked_sessions(sid, expires_at) VALUES (?, ?)
+		 ON CONFLICT(sid) DO UPDATE SET expires_at = MAX(expires_at, excluded.expires_at)`, sid, until.Unix())
+	return err
+}
+
+func (s *UserStore) sessionRevoked(ctx context.Context, sid string) (bool, error) {
+	var revoked bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM revoked_sessions WHERE sid = ?)`, sid).Scan(&revoked)
+	return revoked, err
+}
+
 // guardedResult tells why a keepsAdmin statement matched no row.
 func (s *UserStore) guardedResult(ctx context.Context, id int64, res sql.Result, err error) error {
 	if err != nil {
@@ -201,7 +242,7 @@ func (s *UserStore) Authenticate(ctx context.Context, username, password string)
 
 func (s *UserStore) scanOne(ctx context.Context, query string, args ...any) (*User, error) {
 	row := s.db.QueryRowContext(ctx, query, args...)
-	u, err := scanUserRow(row)
+	u, err := scanUser(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUserNotFound
 	}
@@ -216,19 +257,7 @@ func scanUser(s scanner) (*User, error) {
 	var u User
 	var roleStr string
 	var ts int64
-	if err := s.Scan(&u.ID, &u.Username, &u.PasswordHash, &roleStr, &ts); err != nil {
-		return nil, err
-	}
-	u.Role = Role(roleStr)
-	u.CreatedAt = time.Unix(ts, 0).UTC()
-	return &u, nil
-}
-
-func scanUserRow(row *sql.Row) (*User, error) {
-	var u User
-	var roleStr string
-	var ts int64
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &roleStr, &ts); err != nil {
+	if err := s.Scan(&u.ID, &u.Username, &u.PasswordHash, &roleStr, &ts, &u.SessionEpoch); err != nil {
 		return nil, err
 	}
 	u.Role = Role(roleStr)
@@ -243,6 +272,18 @@ func (s *UserStore) migrate(ctx context.Context) error {
 		password_hash TEXT NOT NULL,
 		role TEXT NOT NULL DEFAULT 'viewer',
 		created_at INTEGER NOT NULL
+	)`)
+	if err != nil {
+		return err
+	}
+	// SQLite has no ADD COLUMN IF NOT EXISTS.
+	_, err = s.db.ExecContext(ctx, `ALTER TABLE users ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0`)
+	if err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS revoked_sessions (
+		sid TEXT PRIMARY KEY,
+		expires_at INTEGER NOT NULL
 	)`)
 	return err
 }

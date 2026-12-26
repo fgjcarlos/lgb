@@ -84,7 +84,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 
 	// Any session. Handlers answer 503 when the component they read is not wired.
 	s.handle(mux, "POST /api/auth/refresh", s.handleRefresh)
-	s.handle(mux, "POST /api/auth/logout", s.handleLogout)
+	mux.Handle("POST /api/auth/logout", s.logoutRoute())
 	s.handle(mux, "GET /api/auth/me", s.handleMe)
 	s.handle(mux, "GET /api/tags/current", s.handleCurrentTags)
 	s.handle(mux, "GET /api/historian/query", s.handleHistorianQuery)
@@ -99,7 +99,11 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		s.handle(mux, "POST /api/backup/restore", s.handleBackupRestore, auth.RoleAdmin)
 	}
 
-	// User and PLC management are never open, not even without authentication.
+	// The audit trail and user and PLC management are never open, not even
+	// without authentication.
+	if s.authTokens != nil {
+		s.handle(mux, "GET /api/audit", s.handleListAudit, auth.RoleAdmin)
+	}
 	if s.userStore != nil && s.authTokens != nil {
 		s.handle(mux, "GET /api/users", s.handleListUsers, auth.RoleAdmin)
 		s.handle(mux, "POST /api/users", s.handleCreateUser, auth.RoleAdmin)
@@ -107,6 +111,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		s.handle(mux, "PUT /api/users/{id}/role", s.handleUpdateUserRole, auth.RoleAdmin)
 		s.handle(mux, "PUT /api/users/{id}/password", s.handleUpdateUserPassword, auth.RoleAdmin)
 		s.handle(mux, "DELETE /api/users/{id}", s.handleDeleteUser, auth.RoleAdmin)
+		s.handle(mux, "DELETE /api/users/{id}/sessions", s.handleEndUserSessions, auth.RoleAdmin)
 		s.handle(mux, "POST /api/auth/unlock", s.handleUnlockLogin, auth.RoleAdmin)
 	}
 	if s.plcStore != nil && s.authTokens != nil {
@@ -245,8 +250,8 @@ func (s *Server) handleTagsWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// endSession closes the stream once its session is over: user deleted,
-	// password changed or token expired. A store fault keeps the stream; the
-	// next ping checks again.
+	// password changed, signed out, sessions ended or token expired. A store
+	// fault keeps the stream; the next ping checks again.
 	endSession := func() bool {
 		if s.authTokens == nil {
 			return false

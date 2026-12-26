@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ type aclRuleResponse struct {
 	PLC        string `json:"plc"`
 	Tag        string `json:"tag"`
 	AllowWrite bool   `json:"allow_write"`
+	Stale      bool   `json:"stale"`
 }
 
 // aclRuleToResponse converts an aclstore.ACLRule to the API wire format.
@@ -39,6 +41,40 @@ func aclRuleToResponse(r aclstore.ACLRule) aclRuleResponse {
 		Tag:        r.Tag,
 		AllowWrite: r.AllowWrite,
 	}
+}
+
+// aclRuleResponses converts rules to the wire format, marking the stale ones.
+// Without a PLC store nothing can be judged, so no rule is stale. On error the
+// rows are still complete, with stale unset.
+func (s *Server) aclRuleResponses(ctx context.Context, rules ...aclstore.ACLRule) ([]aclRuleResponse, error) {
+	rows := make([]aclRuleResponse, 0, len(rules))
+	for _, rule := range rules {
+		rows = append(rows, aclRuleToResponse(rule))
+	}
+	if s.plcStore == nil {
+		return rows, nil
+	}
+	plcs, err := s.plcStore.List(ctx)
+	if err != nil {
+		return rows, err
+	}
+	stale := make(map[int64]bool)
+	for _, rule := range aclstore.Stale(rules, plcs) {
+		stale[rule.ID] = true
+	}
+	for i := range rows {
+		rows[i].Stale = stale[rows[i].ID]
+	}
+	return rows, nil
+}
+
+// writeACLRule answers with one rule. After a committed write the PLC listing
+// error is ignored: failing would report a change that was made as not made.
+func (s *Server) writeACLRule(ctx context.Context, w http.ResponseWriter, status int, rule aclstore.ACLRule) {
+	rows, _ := s.aclRuleResponses(ctx, rule)
+	writeJSON(w, status, struct {
+		Data aclRuleResponse `json:"data"`
+	}{Data: rows[0]})
 }
 
 // registerACLRoutes wires the ACL CRUD endpoints onto mux.
@@ -54,6 +90,7 @@ func (s *Server) registerACLRoutes(mux *http.ServeMux) {
 	s.handle(mux, "GET /api/acl/rules/{id}", s.handleGetACLRule, auth.RoleAdmin)
 	s.handle(mux, "PUT /api/acl/rules/{id}", s.handleUpdateACLRule, auth.RoleAdmin)
 	s.handle(mux, "DELETE /api/acl/rules/{id}", s.handleDeleteACLRule, auth.RoleAdmin)
+	s.handle(mux, "DELETE /api/acl/rules/stale", s.handleDeleteStaleACLRules, auth.RoleAdmin)
 }
 
 // parseACLRuleID extracts and validates the {id} path value.
@@ -78,9 +115,10 @@ func (s *Server) handleListACLRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows := make([]aclRuleResponse, 0, len(rules))
-	for _, rule := range rules {
-		rows = append(rows, aclRuleToResponse(rule))
+	rows, err := s.aclRuleResponses(r.Context(), rules...)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not list PLCs")
+		return
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Data []aclRuleResponse `json:"data"`
@@ -121,6 +159,7 @@ func (s *Server) handleCreateACLRule(w http.ResponseWriter, r *http.Request) {
 			Action:   "acl.create",
 			Username: actorFromContext(r),
 			Detail:   fmt.Sprintf("role=%s plc=%s tag=%s", req.Role, req.PLC, req.Tag),
+			IP:       s.clientAddr(r),
 		})
 	}
 
@@ -129,9 +168,7 @@ func (s *Server) handleCreateACLRule(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		for _, stored := range rules {
 			if stored.Role == rule.Role && stored.PLC == rule.PLC && stored.Tag == rule.Tag {
-				writeJSON(w, http.StatusCreated, struct {
-					Data aclRuleResponse `json:"data"`
-				}{Data: aclRuleToResponse(stored)})
+				s.writeACLRule(r.Context(), w, http.StatusCreated, stored)
 				return
 			}
 		}
@@ -161,9 +198,14 @@ func (s *Server) handleGetACLRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rows, err := s.aclRuleResponses(r.Context(), rule)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not list PLCs")
+		return
+	}
 	writeJSON(w, http.StatusOK, struct {
 		Data aclRuleResponse `json:"data"`
-	}{Data: aclRuleToResponse(rule)})
+	}{Data: rows[0]})
 }
 
 // handleUpdateACLRule serves PUT /api/acl/rules/{id}.
@@ -208,6 +250,7 @@ func (s *Server) handleUpdateACLRule(w http.ResponseWriter, r *http.Request) {
 			Action:   "acl.update",
 			Username: actorFromContext(r),
 			Detail:   fmt.Sprintf("id=%d role=%s plc=%s tag=%s", id, req.Role, req.PLC, req.Tag),
+			IP:       s.clientAddr(r),
 		})
 	}
 
@@ -219,9 +262,7 @@ func (s *Server) handleUpdateACLRule(w http.ResponseWriter, r *http.Request) {
 		stored = rule
 	}
 
-	writeJSON(w, http.StatusOK, struct {
-		Data aclRuleResponse `json:"data"`
-	}{Data: aclRuleToResponse(stored)})
+	s.writeACLRule(r.Context(), w, http.StatusOK, stored)
 }
 
 // handleDeleteACLRule serves DELETE /api/acl/rules/{id}.
@@ -254,8 +295,52 @@ func (s *Server) handleDeleteACLRule(w http.ResponseWriter, r *http.Request) {
 			Action:   "acl.delete",
 			Username: actorFromContext(r),
 			Detail:   detail,
+			IP:       s.clientAddr(r),
 		})
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleDeleteStaleACLRules serves DELETE /api/acl/rules/stale.
+func (s *Server) handleDeleteStaleACLRules(w http.ResponseWriter, r *http.Request) {
+	if s.plcStore == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "PLC store is not available")
+		return
+	}
+	// Rules first: a PLC or tag added in between then counts as existing.
+	rules, err := s.aclStore.ListRules(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not list ACL rules")
+		return
+	}
+	plcs, err := s.plcStore.List(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not list PLCs")
+		return
+	}
+	deleted, err := s.aclStore.DeleteRules(r.Context(), aclstore.Stale(rules, plcs))
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not delete stale ACL rules")
+		return
+	}
+
+	if s.auditLog != nil {
+		for _, rule := range deleted {
+			_ = s.auditLog.Log(auth.AuditEvent{
+				Action:   "acl.delete",
+				Username: actorFromContext(r),
+				Detail:   fmt.Sprintf("id=%d role=%s plc=%s tag=%s stale=true", rule.ID, rule.Role, rule.PLC, rule.Tag),
+				IP:       s.clientAddr(r),
+			})
+		}
+	}
+
+	var body struct {
+		Data struct {
+			Deleted int `json:"deleted"`
+		} `json:"data"`
+	}
+	body.Data.Deleted = len(deleted)
+	writeJSON(w, http.StatusOK, body)
 }

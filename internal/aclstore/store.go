@@ -14,6 +14,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/fgjcarlos/lgb/internal/config"
 	"github.com/fgjcarlos/lgb/internal/sqlutil"
 )
 
@@ -275,6 +276,53 @@ func (s *Store) RenamePLC(ctx context.Context, oldName, newName string) (int64, 
 		return 0, err
 	}
 	return moved, tx.Commit()
+}
+
+// DeleteRules removes the given rules in one transaction and returns the ones it
+// deleted. A rule whose PLC or tag changed since it was read is left alone.
+func (s *Store) DeleteRules(ctx context.Context, rules []ACLRule) ([]ACLRule, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var deleted []ACLRule
+	for _, r := range rules {
+		res, err := tx.ExecContext(ctx,
+			`DELETE FROM tag_acl WHERE id = ? AND plc = ? AND tag = ?`, r.ID, r.PLC, r.Tag)
+		if err != nil {
+			return nil, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			deleted = append(deleted, r)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return deleted, nil
+}
+
+// Stale returns the rules whose PLC, or whose tag in that PLC, is not in plcs.
+func Stale(rules []ACLRule, plcs []config.PLC) []ACLRule {
+	type key struct{ plc, tag string }
+	live := make(map[key]bool)
+	for _, p := range plcs {
+		for _, t := range p.Tags {
+			live[key{p.Name, t.Name}] = true
+		}
+	}
+	var stale []ACLRule
+	for _, r := range rules {
+		if !live[key{r.PLC, r.Tag}] {
+			stale = append(stale, r)
+		}
+	}
+	return stale
 }
 
 // CanWrite reports whether the given role is allowed to write the specified

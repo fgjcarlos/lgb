@@ -3,7 +3,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Trash2, UserPlus } from "lucide-react";
+import { KeyRound, LogOut, Trash2, UserPlus } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -121,7 +121,7 @@ export function Users() {
                   <TableHead>Username</TableHead>
                   <TableHead>Role</TableHead>
                   <TableHead>Created</TableHead>
-                  <TableHead className="w-[120px]">Actions</TableHead>
+                  <TableHead className="w-[140px]">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -387,6 +387,18 @@ function UserRowItem({ user, onChanged }: UserRowItemProps) {
             setRowNotice("Password updated.");
           }}
         />
+        <EndSessionsDialog
+          user={user}
+          isSelf={isSelf}
+          onEnded={() => {
+            setRowError(null);
+            setRowNotice("Sessions ended.");
+          }}
+          onError={(message) => {
+            setRowNotice(null);
+            setRowError(message);
+          }}
+        />
         <AlertDialog>
           <AlertDialogTrigger asChild>
             <Button
@@ -419,6 +431,69 @@ function UserRowItem({ user, onChanged }: UserRowItemProps) {
         </AlertDialog>
       </TableCell>
     </TableRow>
+  );
+}
+
+interface EndSessionsDialogProps {
+  user: UserRow;
+  isSelf: boolean;
+  onEnded: () => void;
+  onError: (message: string) => void;
+}
+
+function EndSessionsDialog({
+  user,
+  isSelf,
+  onEnded,
+  onError,
+}: EndSessionsDialogProps) {
+  const { logout } = useAuth();
+  const end = useMutation({
+    mutationFn: () =>
+      apiFetch<void>(`/api/users/${user.id}/sessions`, { method: "DELETE" }),
+    onSuccess: () => {
+      if (isSelf) {
+        // The server has ended this session too.
+        void logout();
+        return;
+      }
+      onEnded();
+    },
+    onError: (err) => {
+      onError(err instanceof Error ? err.message : "ending sessions failed");
+    },
+  });
+
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={`End sessions of ${user.username}`}
+          title="End sessions"
+          disabled={end.isPending}
+        >
+          <LogOut className="h-4 w-4" />
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>End sessions of {user.username}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {isSelf
+              ? "You will be signed out everywhere and need to sign in again."
+              : "The user is signed out everywhere and needs to sign in again."}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={() => end.mutate()}>
+            End sessions
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 

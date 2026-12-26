@@ -15,11 +15,24 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import {
   usePLCs,
   useACLRules,
   useCreateACLRule,
   useUpdateACLRule,
   useDeleteACLRule,
+  useDeleteStaleACLRules,
   type ACLRule,
   type PLCTag,
 } from "@/hooks/useApi";
@@ -109,6 +122,74 @@ function ACLCell({ role, plc, tagName, rule }: CellProps) {
   );
 }
 
+function StaleRules({ rules }: { rules: ACLRule[] }) {
+  const deleteStale = useDeleteStaleACLRules();
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Stale rules</CardTitle>
+        <CardDescription>
+          Their PLC or tag does not exist. A new PLC or tag with the same name
+          would inherit these permissions.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>PLC</TableHead>
+              <TableHead>Tag</TableHead>
+              <TableHead>Role</TableHead>
+              <TableHead>Write</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rules.map((r) => (
+              <TableRow key={r.id}>
+                <TableCell className="font-medium">{r.plc}</TableCell>
+                <TableCell className="font-mono text-xs">{r.tag}</TableCell>
+                <TableCell className="capitalize">{r.role}</TableCell>
+                <TableCell>{r.allow_write ? "allowed" : "denied"}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button variant="destructive" disabled={deleteStale.isPending}>
+              Delete all stale rules
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete all stale rules?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Every write rule whose PLC or tag does not exist is deleted. This
+                action cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => deleteStale.mutate()}
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              >
+                Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+        {deleteStale.isError && (
+          <p role="alert" className="text-sm text-destructive">
+            {deleteStale.error.message}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function ACL() {
   const plcsQuery = usePLCs();
   const aclQuery = useACLRules();
@@ -131,6 +212,7 @@ export function ACL() {
 
   const rules = aclQuery.data?.data ?? [];
   const ruleMap = buildRuleMap(rules);
+  const staleRules = rules.filter((r) => r.stale);
 
   const unavailable =
     (plcsError instanceof ApiError &&
@@ -143,8 +225,9 @@ export function ACL() {
       <header>
         <h1 className="text-2xl font-semibold">Write Permissions</h1>
         <p className="text-sm text-muted-foreground">
-          Role × tag write-permission matrix. Each cell grants a role HTTP write
-          access to a specific tag. Admin only.
+          Role × tag write-permission matrix. Each cell lets the users of a
+          role write a tag from the web, the API or a signed-in OPC UA client.
+          Admin only.
         </p>
       </header>
 
@@ -194,7 +277,7 @@ export function ACL() {
                       {!tag.writable && (
                         <span
                           className="ml-1 text-[10px] text-muted-foreground"
-                          title="Master switch off — HTTP writes will be denied regardless of ACL"
+                          title="Master switch off — writes are denied regardless of ACL"
                         >
                           (read-only)
                         </span>
@@ -216,6 +299,8 @@ export function ACL() {
           )}
         </CardContent>
       </Card>
+
+      {staleRules.length > 0 && <StaleRules rules={staleRules} />}
     </div>
   );
 }

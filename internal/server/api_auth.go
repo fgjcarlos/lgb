@@ -1,10 +1,13 @@
 package server
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/fgjcarlos/lgb/internal/auth"
@@ -68,27 +71,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if wait := s.loginLimiter.beginUser(req.Username); wait > 0 {
-		s.auditLoginFailure(r, req.Username, "locked out")
+	user, wait, err := s.checkLogin(r.Context(), s.clientAddr(r), req.Username, req.Password, "")
+	switch {
+	case wait > 0:
 		writeTooManyLogins(w, wait)
 		return
-	}
-
-	user, err := s.userStore.Authenticate(r.Context(), req.Username, req.Password)
-	if err != nil && !errors.Is(err, auth.ErrUserNotFound) {
-		// Only the user lookup can fail this way, before any password check.
-		s.loginLimiter.refundUser(req.Username)
-		// No username: users sometimes type the password in its place (#174).
-		s.log.Error("could not verify login credentials", "component", "api", "err", err)
+	case errors.Is(err, auth.ErrUserNotFound):
+		writeAPIError(w, http.StatusUnauthorized, "unauthorized", "invalid credentials")
+		return
+	case err != nil:
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not verify credentials")
 		return
 	}
-	if err != nil {
-		s.auditLoginFailure(r, req.Username, "invalid credentials")
-		writeAPIError(w, http.StatusUnauthorized, "unauthorized", "invalid credentials")
-		return
-	}
-	s.loginLimiter.resetUser(req.Username)
 
 	token, err := s.authTokens.IssueFor(user)
 	if err != nil {
@@ -151,7 +145,41 @@ func (s *Server) handleUnlockLogin(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) auditLoginFailure(r *http.Request, username, detail string) {
+// checkLogin is the password check behind every login: the per-username
+// lockout, the login_failed events and the handling of store faults. source
+// names a surface other than HTTP in the audit detail and the log. A positive
+// wait means the username is locked out; auth.ErrUserNotFound, that the
+// credentials are wrong; any other error, that they could not be checked.
+func (s *Server) checkLogin(ctx context.Context, addr, username, password, source string) (*auth.User, time.Duration, error) {
+	if wait := s.loginLimiter.beginUser(username); wait > 0 {
+		s.auditLoginFailure(addr, username, loginDetail("locked out", source))
+		return nil, wait, nil
+	}
+
+	user, err := s.userStore.Authenticate(ctx, username, password)
+	if err != nil && !errors.Is(err, auth.ErrUserNotFound) {
+		// Only the user lookup can fail this way, before any password check.
+		s.loginLimiter.refundUser(username)
+		// No username: users sometimes type the password in its place (#174).
+		s.log.Error("could not verify login credentials", "component", cmp.Or(source, "api"), "err", err)
+		return nil, 0, err
+	}
+	if err != nil {
+		s.auditLoginFailure(addr, username, loginDetail("invalid credentials", source))
+		return nil, 0, err
+	}
+	s.loginLimiter.resetUser(username)
+	return user, 0, nil
+}
+
+func loginDetail(reason, source string) string {
+	if source == "" {
+		return reason
+	}
+	return strings.TrimSpace(reason + " source=" + source)
+}
+
+func (s *Server) auditLoginFailure(addr, username, detail string) {
 	if s.auditLog == nil {
 		return
 	}
@@ -159,7 +187,7 @@ func (s *Server) auditLoginFailure(r *http.Request, username, detail string) {
 		Action:   "login_failed",
 		Username: userKey(username), // bounded: users sometimes type the password here
 		Detail:   detail,
-		IP:       s.clientAddr(r),
+		IP:       addr,
 	})
 }
 
@@ -214,27 +242,55 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleLogout invalidates the session cookie. The JWT itself is stateless
-// (no server-side session store), so the only effect we can have from
-// the server side is asking the browser to drop the cookie. A future
-// improvement could add a token revocation list — out of scope for #78.
+// logoutRoute is handleLogout behind the session check. A session that cannot
+// even be checked still loses its cookie.
+func (s *Server) logoutRoute() http.Handler {
+	h := http.HandlerFunc(s.handleLogout)
+	if s.authTokens == nil {
+		return h
+	}
+	return auth.Middleware(s.authTokens, s.userStore, func(w http.ResponseWriter, err error) {
+		clearSessionCookie(w, resolveSessionCookieConfig(s))
+		s.log.Error("could not revoke session on logout", "component", "api", "err", err)
+	})(h)
+}
+
+// handleLogout revokes the session, so none of its tokens works again, and
+// drops the cookie. If the revocation fails it answers 500: the token is still
+// valid and the client must know.
 // POST /api/auth/logout (auth-required)
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	clearSessionCookie(w, resolveSessionCookieConfig(s))
 
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	username := ""
+	username, detail := "", ""
+	var revokeErr error
 	if claims != nil {
 		username = claims.Username
+		if s.authTokens != nil {
+			// A client that hangs up right after signing out is still signed out.
+			revokeErr = s.authTokens.Revoke(context.WithoutCancel(r.Context()), s.userStore, claims)
+		}
+		if revokeErr != nil {
+			s.log.Error("could not revoke session on logout", "component", "api", "err", revokeErr)
+			detail = "session not revoked"
+		} else {
+			s.tagHub.recheckSessions()
+		}
 	}
 	if s.auditLog != nil {
 		_ = s.auditLog.Log(auth.AuditEvent{
 			Action:   "logout",
 			Username: username,
+			Detail:   detail,
 			IP:       s.clientAddr(r),
 		})
 	}
 
+	if revokeErr != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not revoke session")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -248,7 +248,7 @@ func (s *Server) handleUpdatePLC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := config.ValidatePLC(p); err != nil {
+	if err := config.ValidatePLCUpdate(name, p); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid_plc", err.Error())
 		return
 	}

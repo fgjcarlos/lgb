@@ -115,6 +115,9 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		s.handle(mux, "POST /api/plcs", s.handleCreatePLC, auth.RoleAdmin)
 		s.handle(mux, "PUT /api/plcs/{name}", s.handleUpdatePLC, auth.RoleAdmin)
 		s.handle(mux, "DELETE /api/plcs/{name}", s.handleDeletePLC, auth.RoleAdmin)
+		// {name} does not match an empty name, which old versions could store (#195).
+		s.handle(mux, "PUT /api/plcs/{$}", s.handleUpdatePLC, auth.RoleAdmin)
+		s.handle(mux, "DELETE /api/plcs/{$}", s.handleDeletePLC, auth.RoleAdmin)
 	}
 
 	s.registerWriteRoutes(mux)

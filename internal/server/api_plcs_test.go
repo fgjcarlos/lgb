@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -324,6 +327,69 @@ func TestHandleCreatePLC_InvalidPLC400(t *testing.T) {
 }
 
 // TestHandleCreatePLC_Duplicate409 returns 409 when name already exists. (PCS-API-2.3)
+// #195: a repeated tag is a client error that names the tag.
+func TestHandleCreatePLC_RepeatedTag400(t *testing.T) {
+	store, mgr, tokens, baseURL, stop := newPLCTestServer(t)
+	defer stop()
+
+	tok, _ := tokens.Issue(1, "admin", auth.RoleAdmin)
+	body := `{"name":"line1","address":"10.0.0.1","tags":[{"name":"Temp","type":"Float"},{"name":"Temp","type":"Float"}]}`
+	resp := doRequest(t, http.MethodPost, baseURL+"/api/plcs", body, tok)
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), "Temp") {
+		t.Fatalf("got %d %s; want 400 naming the tag", resp.StatusCode, raw)
+	}
+	if plcs, err := store.List(context.Background()); err != nil || len(plcs) != 0 || mgr.ReloadCount() != 0 {
+		t.Errorf("stored %d PLCs (err %v), %d reloads; want none", len(plcs), err, mgr.ReloadCount())
+	}
+}
+
+// #195: PLCs stored before names were checked can be edited, renamed to a valid
+// name and deleted, but a valid one cannot get an invalid name.
+func TestPLCsStoredWithInvalidName_StayEditable(t *testing.T) {
+	for _, name := range []string{"", " ", "a/b", "a+b", "a#b"} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			store, _, tokens, baseURL, stop := newPLCTestServer(t)
+			defer stop()
+			tok, _ := tokens.Issue(1, "admin", auth.RoleAdmin)
+			ctx := context.Background()
+			if err := store.Create(ctx, config.PLC{Name: name, Address: "10.0.0.1"}); err != nil {
+				t.Fatal(err)
+			}
+			put := func(stored, body string) int {
+				t.Helper()
+				resp := doRequest(t, http.MethodPut, baseURL+"/api/plcs/"+url.PathEscape(stored), body, tok)
+				resp.Body.Close()
+				return resp.StatusCode
+			}
+
+			if got := put(name, fmt.Sprintf(`{"name":%q,"address":"10.0.0.2"}`, name)); got != http.StatusOK {
+				t.Fatalf("edit without renaming: got %d, want 200", got)
+			}
+			if got := put(name, `{"name":"good","address":"10.0.0.2"}`); got != http.StatusOK {
+				t.Fatalf("rename: got %d, want 200", got)
+			}
+			if got := put("good", fmt.Sprintf(`{"name":%q,"address":"10.0.0.2"}`, name)); got != http.StatusBadRequest {
+				t.Fatalf("rename to an invalid name: got %d, want 400", got)
+			}
+			if _, err := store.Get(ctx, "good"); err != nil {
+				t.Fatalf("renamed PLC: %v", err)
+			}
+
+			if err := store.Create(ctx, config.PLC{Name: name, Address: "10.0.0.1"}); err != nil {
+				t.Fatal(err)
+			}
+			resp := doRequest(t, http.MethodDelete, baseURL+"/api/plcs/"+url.PathEscape(name), "", tok)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("delete: got %d, want 204", resp.StatusCode)
+			}
+		})
+	}
+}
+
 func TestHandleCreatePLC_Duplicate409(t *testing.T) {
 	store, _, tokens, baseURL, stop := newPLCTestServer(t)
 	defer stop()

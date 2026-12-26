@@ -152,11 +152,12 @@ The store does NOT validate PLC input. Validation is the responsibility of the A
 
 | Rule | Condition |
 |------|-----------|
+| `name` not blank and without `/`, `+` or `#` | Always, except in an update that keeps the stored name (`config.ValidatePLCUpdate`, #195) |
 | `address` non-empty | Always required |
 | `scanRate` valid duration > 0 | If non-empty |
 | `socketTimeout` valid duration > 0 | If non-empty |
 | `slot` in range 0–15 | Always |
-| Each tag `name` non-empty | Per-tag |
+| Each tag `name` non-empty and not repeated | Per-tag |
 | Each tag `type` non-empty / valid Sparkplug scalar type | Per-tag |
 
 Tag `writable` is accepted without validation (stored, not enforced — see PCS-CFG-5.1). There is NO `ErrValidation` sentinel in `plcstore`; validation errors come from `config.ValidatePLC` and wrap `config.ErrConfigInvalid`.
@@ -179,6 +180,18 @@ Tag `writable` is accepted without validation (stored, not enforced — see PCS-
 - GIVEN admin token and a body with `slot=16`
 - WHEN `POST /api/plcs` is called
 - THEN the handler returns `400 Bad Request` with code `invalid_plc`
+
+#### Scenario: Repeated tag is rejected at the handler
+
+- GIVEN admin token and a body with two tags named `Temp`
+- WHEN `POST /api/plcs` is called
+- THEN the handler returns `400 Bad Request` with code `invalid_plc` and a message that names `Temp`
+
+#### Scenario: PLC stored with an invalid name can be renamed
+
+- GIVEN a stored PLC named `a/b`
+- WHEN `PUT /api/plcs/a%2Fb` is called with a body whose `name` is `line1`
+- THEN the handler returns `200 OK`
 
 #### Scenario: Tag with empty name is rejected at the handler
 

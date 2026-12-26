@@ -41,6 +41,8 @@ var defaults = map[string]interface{}{
 	"auth.sessionTTL":          "8h",
 	"historian.retentionDays":  90,
 	"backup.interval":          "24h",
+	"audit.maxSizeMB":          DefaultAuditMaxSizeMB,
+	"audit.retentionDays":      365,
 	// MQTT/Sparkplug defaults (SPK-CFG-2.1).
 	"mqtt.keepAlive":    "30s",
 	"mqtt.cleanSession": true,

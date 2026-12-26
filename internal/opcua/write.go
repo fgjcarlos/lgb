@@ -18,6 +18,7 @@ package opcua
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/gopcua/opcua/ua"
@@ -41,8 +42,9 @@ type Options struct {
 	// Writer writes the value to the PLC. When nil every write is denied.
 	Writer writeguard.TagWriter
 
-	// Audit receives exactly one event per write attempt. A nil sink denies
-	// every write: without a sink no attempt can be accounted for.
+	// Audit receives one event per write attempt, and a second one when the
+	// PLC write of an allowed attempt fails. A nil sink denies every write:
+	// without a sink no attempt can be accounted for.
 	Audit writeguard.AuditSink
 
 	// Tags exposes the per-tag metadata used to derive the node AccessLevel
@@ -73,8 +75,8 @@ func (s *Server) handleWriteRequest(_ *uasc.SecureChannel, r ua.Request, _ uint3
 // asserted without a live OPC UA session.
 //
 // The handler NEVER mutates the address space. Every node in the request is
-// one write attempt and produces exactly one UA status code and exactly one
-// audit event.
+// one write attempt and produces exactly one UA status code and one audit
+// event, plus a failure event when the PLC rejects an allowed write.
 //
 // (TWA-OPCUA-3.3, TWA-AUDIT-4.1)
 func (s *Server) HandleWriteRequest(req *ua.WriteRequest) *ua.WriteResponse {
@@ -167,10 +169,14 @@ func (s *Server) handleWriteValue(wv *ua.WriteValue) ua.StatusCode {
 		return ua.StatusBadInternalError
 	}
 
-	// (8) Write through the PLC driver. The attempt already carries its one
-	// audit event, so a driver failure is reported to the client without a
-	// second event.
+	// (8) Write through the PLC driver. The allow event is already stored, so
+	// a driver failure adds a second one saying the value was not written.
 	if err := s.writer.WriteTag(plcName, tagName, val); err != nil {
+		if auditErr := s.emitWriteAudit(plcName, tagName, val, "failed", err.Error()); auditErr != nil {
+			s.log.Error("opcua: failed write could not be audited",
+				slog.String("plc", plcName), slog.String("tag", tagName),
+				slog.Any("write_error", err), slog.Any("audit_error", auditErr))
+		}
 		return ua.StatusBadInternalError
 	}
 	return ua.StatusOK
@@ -207,8 +213,8 @@ func (s *Server) resolveTag(nodeID *ua.NodeID) (plcName, tagName, declaredType s
 	return plcName, tagName, node.typ, true
 }
 
-// emitWriteAudit emits exactly one tag.write audit event for an OPC UA write
-// attempt and reports whether the event was persisted.
+// emitWriteAudit emits one tag.write audit event for an OPC UA write attempt
+// and reports whether the event was persisted.
 //
 // It is nil-safe: with no audit sink configured the call is a no-op that
 // reports success. The write surface denies writes without a sink, so this

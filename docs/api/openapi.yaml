@@ -3,7 +3,7 @@ info:
   title: LGB Gateway API
   # Version of the API contract, not of the gateway release: raise it when the
   # contract changes.
-  version: 0.7.0
+  version: 0.8.0
   description: |
     REST and realtime API surface for the LGB industrial IoT gateway.
 
@@ -50,6 +50,27 @@ components:
           type: integer
         count:
           type: integer
+
+    AuditEvent:
+      type: object
+      required: [timestamp, action]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        action:
+          type: string
+          example: tag.write
+        username:
+          type: string
+          description: Actor. Absent when there is none, as for OPC UA and DCMD writes.
+        target_id:
+          type: integer
+        detail:
+          type: string
+          example: plc=Silo-1 tag=Feed.Rate value=1 outcome=failed source=opcua reason=timeout
+        ip:
+          type: string
 
     ErrorResponse:
       type: object
@@ -1027,6 +1048,96 @@ paths:
                       $ref: "#/components/schemas/Mapping"
         "401":
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/audit:
+    get:
+      summary: List audit events
+      description: >
+        Admin only. Newest first, from the active audit file and the rotated ones.
+        There is no total count. Damaged lines are skipped.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          description: Oldest event time, inclusive.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Newest event time, inclusive.
+          schema:
+            type: string
+            format: date-time
+        - name: username
+          in: query
+          description: Exact actor name.
+          schema:
+            type: string
+        - name: action
+          in: query
+          description: Exact action, such as `tag.write` or `login`.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: One page of events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEvent"
+                  pagination:
+                    type: object
+                    required: [limit, offset, has_more]
+                    properties:
+                      limit:
+                        type: integer
+                      offset:
+                        type: integer
+                      has_more:
+                        type: boolean
+        "400":
+          description: Invalid from, to, limit or offset.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Caller is not an admin.
+        "500":
+          description: The audit files could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Audit log not configured.
           content:
             application/json:
               schema:

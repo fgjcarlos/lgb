@@ -43,7 +43,7 @@ See [ROADMAP.md](./ROADMAP.md) for the phases and [docs/adr](./docs/adr/) for th
 - **Open IIoT standards on the gateway side.** OPC UA and MQTT Sparkplug B as published specs, no vendor lock-in on the consumer side.
 - **Edge-first.** Pure-Go binary, no CGo, runs on Raspberry Pi as well as on a server.
 - **Multi-platform from day one.** Docker first, native binaries for Linux / Windows / macOS / ARM with the same code.
-- **Security as a product requirement.** Bcrypt password hashing, JWT sessions, per-tag write ACLs, audit trail, TLS.
+- **Security as a product requirement.** Bcrypt password hashing, JWT sessions, per-tag write ACLs, a rotated and searchable [audit trail](docs/deployment.md#audit-trail), TLS.
 - **Industrial-friendly operations.** Clear diagnostics, hot-reload of PLC connections without restart, integrity-checked backups.
 
 ---

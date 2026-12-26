@@ -10,6 +10,7 @@ package opcua
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"strings"
@@ -535,9 +536,8 @@ func TestHandleWriteRequest_ConversionToDeclaredType(t *testing.T) {
 // ─── TWA-OPCUA-3.3 step 6: PLC write error ──────────────────────────────────
 
 // TestHandleWriteRequest_WriteError_InternalErrorAndAudited verifies that a
-// PLC write failure is answered with ua.StatusBadInternalError. The attempt's
-// single audit event was persisted before the write, so it records the allowed
-// decision and no second event is emitted.
+// PLC write failure is answered with ua.StatusBadInternalError and leaves two
+// events: the allow persisted before the write, then the failure.
 // (TWA-OPCUA-3.3 step 6)
 func TestHandleWriteRequest_WriteError_InternalErrorAndAudited(t *testing.T) {
 	t.Parallel()
@@ -557,12 +557,49 @@ func TestHandleWriteRequest_WriteError_InternalErrorAndAudited(t *testing.T) {
 	}
 
 	events := audit.all()
-	if len(events) != 1 {
-		t.Fatalf("expected exactly 1 audit event, got %d", len(events))
+	if len(events) != 2 {
+		t.Fatalf("expected 2 audit events, got %d", len(events))
 	}
-	for _, want := range []string{"outcome=allow", "source=opcua"} {
-		if !strings.Contains(events[0].Detail, want) {
-			t.Errorf("Detail = %q; want it to contain %q", events[0].Detail, want)
+	for i, want := range []string{
+		"plc=Silo-1 tag=Feed.Rate value=1 outcome=allow source=opcua",
+		"plc=Silo-1 tag=Feed.Rate value=1 outcome=failed source=opcua reason=boom",
+	} {
+		if events[i].Action != "tag.write" || events[i].Detail != want {
+			t.Errorf("event %d = %q %q; want tag.write %q", i, events[i].Action, events[i].Detail, want)
+		}
+	}
+}
+
+// failSecondAudit stores the allow event and nothing after it.
+type failSecondAudit struct{ calls int }
+
+func (a *failSecondAudit) Log(auth.AuditEvent) error {
+	a.calls++
+	if a.calls > 1 {
+		return fmt.Errorf("disk full")
+	}
+	return nil
+}
+
+func TestHandleWriteRequest_WriteError_UnstoredFailureIsLogged(t *testing.T) {
+	t.Parallel()
+	meta := &fakeTagMeta{tags: map[string]writeguard.TagMeta{
+		"Silo-1/Feed.Rate": {Writable: true, OPCUAEnabled: true},
+	}}
+	opts := guardedOptions(meta, &countingACL{}, &recordingWriter{err: fmt.Errorf("boom")}, nil)
+	opts.Audit = &failSecondAudit{}
+	srv := newWriteTestServer(t, writeTestConfig(), opts)
+	var logs strings.Builder
+	srv.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	resp := srv.HandleWriteRequest(writeRequestFor(srv, "Silo-1", "Feed.Rate", 1.0))
+
+	if len(resp.Results) != 1 || resp.Results[0] != ua.StatusBadInternalError {
+		t.Fatalf("status = %v; want StatusBadInternalError", resp.Results)
+	}
+	for _, want := range []string{"level=ERROR", "disk full", "boom", "Feed.Rate"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log = %q; want it to contain %q", logs.String(), want)
 		}
 	}
 }

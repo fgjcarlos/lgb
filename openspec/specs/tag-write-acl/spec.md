@@ -560,15 +560,16 @@ Each tag node MUST expose an `AccessLevel` attribute: `CurrentRead` when the tag
 
 ### [TWA-AUDIT-4.1] Audit every write attempt
 
-Every write attempt — whether allowed or denied, whether via HTTP, DCMD or OPC UA — MUST emit exactly one
-`AuditEvent` with:
+Every write attempt — whether allowed or denied, whether via HTTP, DCMD or OPC UA — MUST emit one
+`AuditEvent`. An OPC UA write is audited before it reaches the PLC (and refused if that event cannot be stored);
+when the PLC write then fails it MUST emit a second event with `outcome=failed` and the reason. Each event has:
 
 | Field | Value |
 |-------|-------|
 | `Action` | `"tag.write"` |
 | `ActorUsername` | username from JWT claims (HTTP path); empty string `""` (DCMD and OPC UA paths — no actor) |
 | `TargetID` | unused; zero value (`int64(0)`). With `omitempty`, the field is absent from the JSON output. PLC identity is carried by name in `Detail`, not as an id. |
-| `Detail` | flat `key=value` string: `"plc=<plc> tag=<tag> value=<value> outcome=<allow\|deny> source=<http\|dcmd\|opcua>"`, with ` reason=<reason>` appended when a reason is present. NOT JSON — the whole `AuditEvent` is already JSON-encoded to `events.jsonl`, so JSON inside `Detail` would be double-encoded. |
+| `Detail` | flat `key=value` string: `"plc=<plc> tag=<tag> value=<value> outcome=<allow\|deny\|failed> source=<http\|dcmd\|opcua>"`, with ` reason=<reason>` appended when a reason is present. NOT JSON — the whole `AuditEvent` is already JSON-encoded to `events.jsonl`, so JSON inside `Detail` would be double-encoded. |
 
 The `plc` and `source` fields MUST always be present in `Detail`; `source` MUST be one of `"http"`, `"dcmd"` or
 `"opcua"`. For DCMD and OPC UA audit events, no role or actor-username information is included — those surfaces have
@@ -596,6 +597,13 @@ no actor. A denied write MUST still produce an audit event. Audit MUST fire befo
 - THEN an audit event with `action="tag.write"`, `outcome="deny"`, `source="dcmd"` is recorded
 - AND `ActorUsername` is `""` (empty — DCMD has no actor)
 - AND the audit event is recorded before the DCMD callback returns
+
+#### Scenario: Failed OPC UA write records the failure
+
+- GIVEN an OPC UA write that the guard allows
+- WHEN the PLC driver returns an error
+- THEN the client receives `Bad_InternalError`
+- AND the event with `outcome="allow"` stored before the write is followed by one with `outcome="failed"` and the reason
 
 #### Scenario: Denied OPC UA write produces an audit event with source=opcua and no role
 

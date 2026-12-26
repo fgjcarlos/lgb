@@ -58,6 +58,8 @@ audit event records `source=opcua` with an empty actor, exactly like DCMD.
   carries its audit trail. A write that cannot be audited is refused (the setpoint does not change) and a server
   without an audit sink denies every write. This is stricter than the HTTP and DCMD surfaces, which write first and
   audit afterwards.
+- **Accepted** (#197): when the PLC rejects an audited write, a second event records `outcome=failed` and the reason,
+  so the earlier `allow` does not read as a changed setpoint. If that event cannot be stored it is only logged.
 - **Operational security**: deployments that expose OPC UA writes to a network should use
   `securityMode: Sign` or `SignAndEncrypt` with real certificates. This change does not enforce that recommendation
   or emit a dedicated warning; with `securityMode: None`, any client able to reach the port can write opted-in tags.

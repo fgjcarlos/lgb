@@ -8,6 +8,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -349,8 +350,10 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 		return fmt.Errorf("server: admin bootstrap: %w", err)
 	}
 
-	// Create the AuditLogger (appends JSONL events to datadir).
-	auditLog, auditErr := auth.OpenAuditLogger(resolvedPath)
+	// Create the AuditLogger (appends JSONL events to datadir). Only the
+	// server rotates it.
+	auditLog, auditErr := auth.OpenRotatingAuditLogger(resolvedPath,
+		cmp.Or(cfg.Audit.MaxSizeMB, config.DefaultAuditMaxSizeMB), cfg.Audit.RetentionDays)
 	if auditErr != nil {
 		return fmt.Errorf("server: open audit logger: %w", auditErr)
 	}

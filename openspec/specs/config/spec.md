@@ -48,6 +48,8 @@ The following fields MUST be present after load+validation or MUST resolve to th
 | `auth.jwtSecret` | conditional | — | MUST be non-empty if `lgb server` is started; see §MVP-FND-3.x |
 | `auth.sessionTTL` | NO | `"8h"` | Valid Go duration string |
 | `historian.retentionDays` | NO | `90` | Integer 0–36500; `0` disables the historian. Global default for tags without a PLC or tag override |
+| `audit.maxSizeMB` | NO | `10` | Integer 1–1024; size at which the audit file is rotated; `0` means the default |
+| `audit.retentionDays` | NO | `365` | Integer 0–36500; minimum days rotated audit events are kept; `0` keeps them forever |
 | `plcs[i].retentionDays` | NO | `0` | Integer 0–36500; retention for this PLC's tags; `0` inherits `historian.retentionDays` |
 | `plcs[i].tags[j].retentionDays` | NO | `0` | Integer 0–36500; overrides the PLC and global retention for this tag; `0` inherits |
 
@@ -70,6 +72,7 @@ The loader MUST validate the loaded config against the schema after merging all 
 - `auth.sessionTTL` is a valid Go duration string if non-empty
 - `historian.retentionDays` is a positive integer if non-zero and at most 36500
 - `plcs[i].retentionDays` and `plcs[i].tags[j].retentionDays` are between 0 and 36500
+- `audit.maxSizeMB` is between 0 (default) and 1024, and `audit.retentionDays` between 0 and 36500
 
 #### Scenario: All violations reported at once
 

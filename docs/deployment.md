@@ -140,6 +140,24 @@ The command writes directly to `users.db`, so the gateway must be stopped first;
    `docker compose --env-file "$LGB_HOME/.env" -f docker-compose.yml -f docker/production/no-bootstrap.yml up -d`
 4. Sign in with the new password and confirm the other accounts still work. Each reset appends a `user.password_reset` event to `<dataDir>/events.jsonl` with `username: "cli"` and the target user's ID.
 
+## Audit trail
+
+Sign-ins, administrative changes and tag writes are appended to `<dataDir>/events.jsonl` (mode `0600`). An admin can filter them by date, user and action on the **Audit log** page, or with `GET /api/audit` ([API reference](api/openapi.yaml)). User and action match exactly.
+
+```yaml
+audit:
+  maxSizeMB: 10      # LGB_AUDIT_MAXSIZEMB, 1 to 1024; 0 or absent means 10
+  retentionDays: 365 # LGB_AUDIT_RETENTIONDAYS, 0 to 36500; 0 keeps everything
+```
+
+Before an event would take `events.jsonl` over `maxSizeMB`, the gateway renames it to `events-<UTC timestamp>.jsonl` and starts a new one. Rotated files whose last event is older than `retentionDays` are deleted when the gateway starts and at each rotation, so an event is kept **at least** that long, often longer. Only files named that way are deleted. A file left over the limit by an earlier version is rotated at the first event and kept whole until its newest event expires.
+
+If the rename fails, the gateway logs a warning and keeps appending to the current file. If a new file cannot be opened, events are not stored and OPC UA writes are refused until it can. The `lgb users` commands append to the log but never rotate it.
+
+An OPC UA write is recorded as `outcome=allow` before it reaches the PLC. If the PLC then rejects it, a second event with `outcome=failed` and the reason follows.
+
+Back up `events*.jsonl` separately if you must keep events beyond the retention.
+
 ## Behind a reverse proxy
 
 By default lgb trusts nobody: the login rate limit (20 attempts per minute per IP, IPv6 grouped by /64) and audit events use the TCP peer address, and `X-Forwarded-For` / `Forwarded` headers are ignored. Behind nginx, Traefik, or a load balancer every client would then share the proxy's address and its rate-limit bucket.

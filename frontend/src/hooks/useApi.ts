@@ -190,6 +190,45 @@ export function useUsers(
   });
 }
 
+export interface AuditEventRow {
+  timestamp: string;
+  action: string;
+  username?: string;
+  target_id?: number;
+  detail?: string;
+  ip?: string;
+}
+
+export interface AuditFilters {
+  from?: string;
+  to?: string;
+  username?: string;
+  action?: string;
+}
+
+export function useAuditEvents(
+  filters: AuditFilters,
+  page: { limit: number; offset: number },
+): UseQueryResult<
+  { data: AuditEventRow[]; pagination: { limit: number; offset: number; has_more: boolean } },
+  ApiError | Error
+> {
+  const { getWsToken } = useAuth();
+  return useQuery({
+    queryKey: ["audit", filters, page],
+    queryFn: () => {
+      const search = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value) search.set(name, value);
+      }
+      search.set("limit", String(page.limit));
+      search.set("offset", String(page.offset));
+      return apiFetch(`/api/audit?${search.toString()}`, {});
+    },
+    enabled: !!getWsToken,
+  });
+}
+
 export interface BackupRestoreStatus {
   status: "idle" | "running" | "succeeded" | "failed";
   snapshot_id?: string;

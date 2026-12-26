@@ -99,7 +99,11 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		s.handle(mux, "POST /api/backup/restore", s.handleBackupRestore, auth.RoleAdmin)
 	}
 
-	// User and PLC management are never open, not even without authentication.
+	// The audit trail and user and PLC management are never open, not even
+	// without authentication.
+	if s.authTokens != nil {
+		s.handle(mux, "GET /api/audit", s.handleListAudit, auth.RoleAdmin)
+	}
 	if s.userStore != nil && s.authTokens != nil {
 		s.handle(mux, "GET /api/users", s.handleListUsers, auth.RoleAdmin)
 		s.handle(mux, "POST /api/users", s.handleCreateUser, auth.RoleAdmin)

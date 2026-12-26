@@ -963,3 +963,30 @@ func TestServerCmd_ScheduledBackupResultReachesServer(t *testing.T) {
 	}
 	t.Fatalf("scheduled forget failure never reached the server log:\n%s", logs.String())
 }
+
+// TestServerCmd_AuditRetentionApplied verifies that the server, unlike the CLI,
+// opens the audit log with the configured retention.
+func TestServerCmd_AuditRetentionApplied(t *testing.T) {
+	cfg := testutil.MinimalConfig(t)
+	cfg.Historian.RetentionDays = 0
+	cfg.MQTT.BrokerURL = ""
+	cfg.Audit = config.AuditSection{MaxSizeMB: 1, RetentionDays: 1}
+	expired := filepath.Join(cfg.Gateway.DataDir, "events-20200101T000000.000000000Z.jsonl")
+	if err := os.WriteFile(expired, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(expired, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d := &Deps{Config: cfg, UserStoreFactory: seededUserStoreFactory(t)}
+	if err := runServerTo(ctx, d, io.Discard, io.Discard); err != nil {
+		t.Fatalf("runServerTo() = %v", err)
+	}
+	if _, err := os.Stat(expired); !os.IsNotExist(err) {
+		t.Errorf("expired audit file: stat = %v; want not exist", err)
+	}
+}

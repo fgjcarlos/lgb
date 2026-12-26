@@ -342,7 +342,11 @@ export function useCreatePLC(): UseMutationResult<
         
         body: JSON.stringify(plc),
       }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["plcs"] }),
+    onSuccess: () => {
+      // A new PLC can make stale rules match again.
+      queryClient.invalidateQueries({ queryKey: ["acl"] });
+      return queryClient.invalidateQueries({ queryKey: ["plcs"] });
+    },
   });
 }
 
@@ -461,6 +465,7 @@ export interface ACLRule {
   plc: string;
   tag: string;
   allow_write: boolean;
+  stale: boolean; // its PLC or tag does not exist
 }
 
 export interface ACLRuleInput {
@@ -532,6 +537,21 @@ export function useDeleteACLRule(): UseMutationResult<
         
       }),
     // Re-read on failure too, so the matrix always shows what the server holds.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["acl"] }),
+  });
+}
+
+export function useDeleteStaleACLRules(): UseMutationResult<
+  { data: { deleted: number } },
+  ApiError | Error,
+  void
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<{ data: { deleted: number } }>("/api/acl/rules/stale", {
+        method: "DELETE",
+      }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["acl"] }),
   });
 }

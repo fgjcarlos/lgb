@@ -533,7 +533,7 @@ components:
 
     ACLRule:
       type: object
-      required: [id, role, plc, tag, allow_write]
+      required: [id, role, plc, tag, allow_write, stale]
       properties:
         id:
           type: integer
@@ -553,6 +553,11 @@ components:
           type: boolean
           default: false
           description: Whether the role may write this tag on this PLC via the HTTP write endpoint.
+        stale:
+          type: boolean
+          description: |
+            The rule's PLC, or its tag in that PLC, does not exist. Computed on
+            each request; false when the gateway has no PLC store.
 
     ACLRuleRequest:
       type: object
@@ -1846,6 +1851,45 @@ paths:
           description: Caller is not an admin.
         "409":
           description: A rule for the same (role, plc, tag) already exists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/acl/rules/stale:
+    delete:
+      summary: Delete every stale ACL rule
+      description: |
+        Admin only. Recomputes the rules whose PLC or tag does not exist and
+        deletes them in one transaction. Emits one `acl.delete` audit event per
+        deleted rule, marked `stale=true`.
+      responses:
+        "200":
+          description: Stale rules deleted (`deleted` is 0 when there were none).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [deleted]
+                    properties:
+                      deleted:
+                        type: integer
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Caller is not an admin.
+        "500":
+          description: The PLCs or rules could not be read or deleted; nothing was deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: The gateway has no PLC store.
           content:
             application/json:
               schema:

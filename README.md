@@ -68,6 +68,7 @@ LGB stays intentionally focused:
 - MQTT Sparkplug B Edge Node (bidirectional) via `eclipse/paho.mqtt.golang` and a project-owned Sparkplug protocol layer
 - Visual PLC connection management with hot-reload (add / remove a PLC without restart)
 - Tag mapping editor with explicit writable ACL per tag
+- Write rules left over from removed PLCs or tags are flagged, deletable together, and reported by `lgb doctor`
 - Audit trail for writes and administrative actions
 - Local historian on SQLite (`modernc.org/sqlite`, pure Go)
 - Backup module with `restic`: multi-repo, retention policies, schedules, restore from UI

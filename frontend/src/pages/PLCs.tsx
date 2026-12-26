@@ -47,6 +47,7 @@ import {
   useCreatePLC,
   useUpdatePLC,
   useDeletePLC,
+  useACLRules,
   type PLCRow,
 } from "@/hooks/useApi";
 import { ApiError } from "@/lib/api";
@@ -369,6 +370,12 @@ interface PLCFormProps {
 function PLCForm({ editing, onDone }: PLCFormProps) {
   const createPLC = useCreatePLC();
   const updatePLC = useUpdatePLC();
+  const aclRules = useACLRules().data?.data ?? [];
+  // A save waiting for confirmation because it removes tags that have rules.
+  const [confirming, setConfirming] = useState<{
+    values: PLCFormValues;
+    tags: string[];
+  } | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const {
@@ -389,7 +396,7 @@ function PLCForm({ editing, onDone }: PLCFormProps) {
   // Keep submit error in sync with the active mutation.
   useEffect(() => setSubmitError(null), [editing]);
 
-  const onSubmit = (values: PLCFormValues) => {
+  const save = (values: PLCFormValues) => {
     setSubmitError(null);
     const onError = (err: unknown) =>
       setSubmitError(err instanceof Error ? err.message : "save failed");
@@ -401,6 +408,22 @@ function PLCForm({ editing, onDone }: PLCFormProps) {
       );
     } else {
       createPLC.mutate(values, { onSuccess: onDone, onError });
+    }
+  };
+
+  const onSubmit = (values: PLCFormValues) => {
+    const kept = new Set(values.tags.map((t) => t.name));
+    const removed = (editing?.tags ?? [])
+      .map((t) => t.name)
+      .filter(
+        (name) =>
+          !kept.has(name) &&
+          aclRules.some((r) => r.plc === editing?.name && r.tag === name),
+      );
+    if (removed.length > 0) {
+      setConfirming({ values, tags: removed });
+    } else {
+      save(values);
     }
   };
 
@@ -654,6 +677,30 @@ function PLCForm({ editing, onDone }: PLCFormProps) {
           {submitError}
         </p>
       )}
+
+      <AlertDialog
+        open={confirming !== null}
+        onOpenChange={(open) => !open && setConfirming(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove tags that have write rules?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirming?.tags.join(", ")}: the write rules are kept, so a tag
+              added later with the same name gets these permissions again. You
+              can delete them on the Write ACL page.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => confirming && save(confirming.values)}
+            >
+              Save and keep rules
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onDone}>

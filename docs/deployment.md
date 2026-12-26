@@ -158,6 +158,10 @@ An OPC UA write is recorded as `outcome=allow` before it reaches the PLC. If the
 
 Back up `events*.jsonl` separately if you must keep events beyond the retention.
 
+## Stale write rules
+
+A write rule is stale when its PLC, or its tag in that PLC, no longer exists. Deleting a PLC deletes its rules, but rules of a removed tag are kept, and versions before that change also left the rules of deleted PLCs behind. A new PLC or tag with the same name would inherit them. `lgb doctor` (and the Diagnostics page) warns with their number as `acl-stale-rules`; an admin reviews and deletes them on the **Write ACL** page.
+
 ## Behind a reverse proxy
 
 By default lgb trusts nobody: the login rate limit (20 attempts per minute per IP, IPv6 grouped by /64) and audit events use the TCP peer address, and `X-Forwarded-For` / `Forwarded` headers are ignored. Behind nginx, Traefik, or a load balancer every client would then share the proxy's address and its rate-limit bucket.

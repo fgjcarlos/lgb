@@ -626,6 +626,9 @@ The system MUST expose ACL management endpoints under `/api/acl/rules`. All endp
 | `POST` | `/api/acl/rules` | `201 {"data":<rule>}` | `400 invalid_rule`, `409 duplicate_rule` |
 | `PUT` | `/api/acl/rules/{id}` | `200 {"data":<rule>}` | `400`, `404`, `409` |
 | `DELETE` | `/api/acl/rules/{id}` | `204 No Content` | `404 rule_not_found` |
+| `DELETE` | `/api/acl/rules/stale` | `200 {"data":{"deleted":N}}` | `500`, `503` (no PLC store) |
+
+Rules returned by the API carry `stale` (bool): the rule's PLC, or its tag in that PLC, is not in the PLC store. `GET` answers `500` when the PLCs cannot be listed.
 
 Each mutation MUST emit an audit event (action: `acl.create` | `acl.update` | `acl.delete`). Audit fires only after a successful store write.
 
@@ -669,6 +672,20 @@ Note on plc/tag existence validation: the ACL store accepts free-form `plc`/`tag
 - THEN response is `204 No Content`
 - AND `GET /api/acl/rules/1` subsequently returns `404`
 - AND an audit event with `action="acl.delete"` is recorded
+
+#### Scenario: Admin deletes the stale rules
+
+- GIVEN rules for an existing tag, for a removed tag and for a PLC that does not exist
+- WHEN `DELETE /api/acl/rules/stale`
+- THEN the server recomputes the stale rules and deletes the last two in one transaction
+- AND answers `{"data":{"deleted":2}}`
+- AND records one `acl.delete` audit event per deleted rule, marked `stale=true`
+
+#### Scenario: PLCs cannot be listed
+
+- GIVEN the PLC store fails to list
+- WHEN `DELETE /api/acl/rules/stale`
+- THEN response is `500` and no rule is deleted
 
 ---
 

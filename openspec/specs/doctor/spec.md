@@ -37,9 +37,12 @@ For Phase 0, `lgb doctor` MUST run the following checks:
 | `go-runtime-version` | `runtime.Version()` returns Go 1.24+ | INFO (informational only) |
 | `http-port-available` | `server.httpAddr` port is not already bound | FAIL |
 | `config-loaded` | Configuration file loaded and valid | PASS (always, when reached) |
+| `acl-stale-rules` | No write ACL rule refers to a PLC or tag that does not exist | WARN (with the count, or with the reason when a database cannot be read) |
 | `plc-reachable/<name>` | TCP dial to PLC address succeeds within timeout | FAIL (one per configured PLC) |
 
 Platform note: the TCP probe for `http-port-available` MUST use `net.Listen("tcp", addr)` followed by immediate close. On Windows, the same `net.Listen` API is available without platform-specific code.
+
+`acl-stale-rules` only reads `acl.db` and `plcs.db`. It MUST NOT create or modify them; when either is missing it passes.
 
 #### Scenario: restic not on PATH is WARN not FAIL
 

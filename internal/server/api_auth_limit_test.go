@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -359,6 +360,8 @@ func TestLoginLimit_StoreErrorNotCountedAsFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { al.Close() })
 	srv.auditLog = al
+	var logs bytes.Buffer
+	srv.log = slog.New(slog.NewTextHandler(&logs, nil))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -372,6 +375,16 @@ func TestLoginLimit_StoreErrorNotCountedAsFailure(t *testing.T) {
 	}
 	if events := readAuditEvents(t, filepath.Join(dir, "events.jsonl")); len(events) != 0 {
 		t.Fatalf("store errors audited: %+v", events)
+	}
+	// #174: every fault leaves a record with its cause and no credentials.
+	if n := strings.Count(logs.String(), "level=ERROR"); n != loginMaxFailures+1 {
+		t.Errorf("%d error records, want %d: %s", n, loginMaxFailures+1, &logs)
+	}
+	if !strings.Contains(logs.String(), context.Canceled.Error()) {
+		t.Errorf("log lacks the underlying error: %s", &logs)
+	}
+	if strings.Contains(logs.String(), "secret") || strings.Contains(logs.String(), "alice") {
+		t.Errorf("log contains credentials: %s", &logs)
 	}
 	for i := 1; i < loginMaxFailures; i++ {
 		expectStatus(t, loginFrom(srv, "192.0.2.1:1000", "alice", "wrong"), http.StatusUnauthorized, fmt.Sprintf("failure %d after recovery", i))

@@ -312,3 +312,30 @@ func TestAuditLog_DeletedFileIsCreatedAgain(t *testing.T) {
 		t.Errorf("events after the deletion = %d, want 18", len(got))
 	}
 }
+
+// Windows refuses to rename a file that is open.
+func TestAuditRotation_RenamesAClosedFile(t *testing.T) {
+	dir := t.TempDir()
+	l := openSmallLogger(t, dir, 0)
+	refuse := true // as while a query has the file open
+	renameFile = func(from, to string) error {
+		if l.file != nil {
+			t.Error("the logger renames the file while it has it open")
+		}
+		if refuse {
+			return os.ErrPermission
+		}
+		return os.Rename(from, to)
+	}
+	t.Cleanup(func() { renameFile = os.Rename })
+
+	logN(t, l, 0, 10)
+	refuse = false
+	logN(t, l, 10, 20)
+
+	if len(rotatedFiles(t, dir)) == 0 {
+		t.Error("no rotation once the rename works again")
+	}
+	got, _ := query(t, l, AuditQuery{})
+	wantDescending(t, got, 20)
+}

@@ -157,8 +157,11 @@ func (a *AuditLogger) replaced() bool {
 	return err == nil && !os.SameFile(current, open)
 }
 
-// rotate renames the active file and closes it; the caller opens the new one.
-// If the rename fails, events keep going to the current file.
+// renameFile is a seam for the rename rules of Windows.
+var renameFile = os.Rename
+
+// rotate closes the active file and renames it; the caller opens the new one,
+// or the current one again if the rename fails.
 func (a *AuditLogger) rotate() {
 	now := time.Now().UTC()
 	var target string
@@ -169,14 +172,15 @@ func (a *AuditLogger) rotate() {
 		}
 		now = now.Add(time.Nanosecond)
 	}
-	if err := os.Rename(filepath.Join(a.dir, activeAuditFile), target); err != nil {
+	// Windows cannot rename an open file.
+	if err := a.file.Close(); err != nil {
+		slog.Warn("audit: close file to rotate", slog.Any("err", err))
+	}
+	a.file = nil
+	if err := renameFile(filepath.Join(a.dir, activeAuditFile), target); err != nil {
 		slog.Warn("audit: could not rotate, appending to the current file", slog.Any("err", err))
 		return
 	}
-	if err := a.file.Close(); err != nil {
-		slog.Warn("audit: close rotated file", slog.String("path", target), slog.Any("err", err))
-	}
-	a.file = nil
 	a.removeExpired()
 }
 

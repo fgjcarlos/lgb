@@ -75,6 +75,12 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// Ping reports whether the database answers a read.
+func (s *Store) Ping(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `SELECT 1 FROM sqlite_master LIMIT 1`)
+	return err
+}
+
 // migrate creates the tag_acl table and lookup index if they do not exist, and
 // enables SQLite foreign-key enforcement (OFF by default in modernc.org/sqlite).
 func (s *Store) migrate(ctx context.Context) error {

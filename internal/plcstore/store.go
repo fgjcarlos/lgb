@@ -59,6 +59,12 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// Ping reports whether the database answers a read.
+func (s *Store) Ping(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `SELECT 1 FROM sqlite_master LIMIT 1`)
+	return err
+}
+
 // migrate creates the plcs and plc_tags tables if they do not exist, enables
 // SQLite foreign-key enforcement, and applies idempotent column additions for
 // existing databases (ALTER TABLE … ADD COLUMN for columns added after the

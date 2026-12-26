@@ -728,6 +728,41 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /readyz:
+    get:
+      summary: Whether the gateway is ready
+      description: >-
+        Checks that the databases answer. PLC and MQTT broker outages do not
+        count, because the gateway recovers from them on its own.
+      responses:
+        "200":
+          description: Every database answers, or is busy with a backup.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+        "503":
+          description: At least one database does not answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, failed]
+                properties:
+                  status:
+                    type: string
+                    enum: [unavailable]
+                  failed:
+                    type: array
+                    items:
+                      type: string
+                      enum: [historian, plcs, acl, users]
+
   /metrics:
     get:
       summary: Prometheus metrics of the gateway

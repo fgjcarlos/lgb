@@ -148,14 +148,19 @@ func (s *TokenService) Authenticate(ctx context.Context, users *UserStore, token
 	return claims, nil
 }
 
+// minRevocation is the least time a revocation is kept.
+const minRevocation = 90 * 24 * time.Hour
+
 // Revoke ends the session behind claims returned by Authenticate: its token and
 // every other one of the same login. A nil store has nowhere to record it.
 func (s *TokenService) Revoke(ctx context.Context, users *UserStore, c *Claims) error {
 	if users == nil {
 		return nil
 	}
-	// A refresh in flight may still be issuing a token with the full TTL.
-	until := time.Now().Add(s.ttl + time.Minute)
+	// A refresh in flight may still be issuing a token with the full TTL, and an
+	// older token of the session may have a longer one, from before the TTL was
+	// lowered.
+	until := time.Now().Add(max(s.ttl+time.Minute, minRevocation))
 	if c.ExpiresAt != nil && c.ExpiresAt.After(until) {
 		until = c.ExpiresAt.Time
 	}

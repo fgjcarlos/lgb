@@ -87,6 +87,10 @@ func (a *AuditLogger) Query(ctx context.Context, q AuditQuery) (events []AuditEv
 		if hasMore || ctx.Err() != nil {
 			break
 		}
+		// Last written before From: neither this file nor the older ones match.
+		if info, err := os.Stat(path); err == nil && info.ModTime().Before(q.From) {
+			break
+		}
 		if err := scanFile(path, visit); err != nil {
 			return nil, false, fmt.Errorf("audit: query: %w", err)
 		}

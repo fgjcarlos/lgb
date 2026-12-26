@@ -166,7 +166,7 @@ A write rule is stale when its PLC, or its tag in that PLC, no longer exists. De
 
 A session is one sign-in and its token refreshes. Signing out revokes it: its tokens are rejected even though they have not expired, and the user's other sessions keep working. An admin ends every session of a user with **End sessions** on the Users page (`DELETE /api/users/{id}/sessions`); changing the password, or deleting the user, does so too. Revocations are kept in `users.db`, so restoring an older copy of it also restores the sessions that were ended since that copy.
 
-Upgrading signs nobody out. A copy of a token that was refreshed before the upgrade cannot be linked to its session: it lasts until it expires, or until the user's sessions are ended. Once upgraded, do not go back to an earlier version without changing `auth.jwtSecret`: it does not check revocations, so signed-out tokens that have not expired would work again.
+Upgrading signs nobody out. A copy of a token that was refreshed before the upgrade cannot be linked to its session: it lasts until it expires, or until the user's sessions are ended. Once upgraded, do not go back to an earlier version without changing `auth.jwtSecret`: it does not check revocations, so tokens signed out or cut off with **End sessions** that have not expired would work again.
 
 ## Managing users from the command line
 

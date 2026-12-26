@@ -272,6 +272,7 @@ func (s *Server) handleEndUserSessions(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, http.StatusNotFound, "user_not_found", "user not found")
 			return
 		}
+		s.log.Error("could not end the sessions of a user", "component", "api", "user_id", id, "err", err)
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not end sessions")
 		return
 	}

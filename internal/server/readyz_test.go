@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,8 +78,45 @@ func TestReadyz_ReportsEachDatabase(t *testing.T) {
 func TestReadyz_BusyDatabaseIsReady(t *testing.T) {
 	busy := readyCheck{"historian", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	broken := readyCheck{"plcs", func(context.Context) error { return errors.New("disk I/O error") }}
-	got := failedReadyChecks(context.Background(), testutil.NewLogger(t), []readyCheck{busy, broken}, time.Millisecond)
+	var logs bytes.Buffer
+	got := failedReadyChecks(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), []readyCheck{busy, broken}, time.Millisecond)
 	if !slices.Equal(got, []string{"plcs"}) {
 		t.Errorf("failed = %v; want [plcs]", got)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "database=historian") {
+		t.Errorf("the busy database leaves no warning: %s", logs.String())
+	}
+}
+
+// Several busy databases must not add up to more than a probe waits.
+func TestReadyz_ChecksRunTogether(t *testing.T) {
+	var started sync.WaitGroup
+	started.Add(2)
+	meet := func(ctx context.Context) error {
+		started.Done()
+		both := make(chan struct{})
+		go func() { started.Wait(); close(both) }()
+		select {
+		case <-both:
+			return nil
+		case <-ctx.Done():
+			return errors.New("the other check did not start")
+		}
+	}
+	got := failedReadyChecks(context.Background(), testutil.NewLogger(t), []readyCheck{{"a", meet}, {"b", meet}}, time.Second)
+	if len(got) != 0 {
+		t.Errorf("failed = %v; want none", got)
+	}
+}
+
+// A prober that hangs up says nothing about the databases.
+func TestReadyz_CancelledRequestIsNotAFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	busy := readyCheck{"historian", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
+	var logs bytes.Buffer
+	got := failedReadyChecks(ctx, slog.New(slog.NewTextHandler(&logs, nil)), []readyCheck{busy}, time.Second)
+	if len(got) != 0 || logs.Len() != 0 {
+		t.Errorf("failed = %v, logs = %q; want none", got, logs.String())
 	}
 }

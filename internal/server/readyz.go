@@ -5,11 +5,13 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 )
 
-// readyTimeout bounds each database check of /readyz.
-const readyTimeout = 2 * time.Second
+// readyTimeout bounds the database checks of /readyz. Probes often give up after
+// one second.
+const readyTimeout = 800 * time.Millisecond
 
 type readyCheck struct {
 	name string
@@ -35,18 +37,32 @@ func (s *Server) readyChecks() []readyCheck {
 
 // failedReadyChecks returns the names of the databases that answered with an
 // error. Each store has a single connection, so a timeout means that it is busy,
-// for example with a backup snapshot: that does not count as a failure.
+// for example with a backup snapshot: that logs a warning but is not a failure.
 func failedReadyChecks(ctx context.Context, log *slog.Logger, checks []readyCheck, timeout time.Duration) []string {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	errs := make([]error, len(checks))
+	var wg sync.WaitGroup
+	for i, c := range checks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = c.ping(ctx)
+		}()
+	}
+	wg.Wait()
+
 	var failed []string
-	for _, c := range checks {
-		pingCtx, cancel := context.WithTimeout(ctx, timeout)
-		err := c.ping(pingCtx)
-		cancel()
-		if err == nil || errors.Is(err, context.DeadlineExceeded) {
-			continue
+	for i, c := range checks {
+		err := errs[i]
+		switch {
+		case err == nil, errors.Is(err, context.Canceled): // canceled: the client hung up
+		case errors.Is(err, context.DeadlineExceeded):
+			log.Warn("database is busy", "component", "readyz", "database", c.name)
+		default:
+			log.Error("database does not answer", "component", "readyz", "database", c.name, "err", err)
+			failed = append(failed, c.name)
 		}
-		log.Error("database does not answer", "component", "readyz", "database", c.name, "err", err)
-		failed = append(failed, c.name)
 	}
 	return failed
 }

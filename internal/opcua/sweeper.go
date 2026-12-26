@@ -5,6 +5,7 @@ package opcua
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/gopcua/opcua/ua"
@@ -76,15 +77,22 @@ func (g *gate) sweep() {
 	}
 	g.mu.Unlock()
 
+	// One limit for the whole pass, so that a slow database does not hold back
+	// the sessions that end for another reason.
+	ctx, cancel := context.WithTimeout(g.ctx, userCheckTimeout)
+	defer cancel()
 	revoked := make(map[*session]Caller)
+	var fault error
 	for s, caller := range users {
-		ctx, cancel := context.WithTimeout(g.ctx, userCheckTimeout)
-		_, err := g.users.SessionUser(ctx, caller.UserID, caller.Stamp)
-		cancel()
-		// A store fault is no reason to end a session.
-		if errors.Is(err, auth.ErrSessionEnded) {
+		switch _, err := g.users.SessionUser(ctx, caller.UserID, caller.Stamp); {
+		case errors.Is(err, auth.ErrSessionEnded):
 			revoked[s] = caller
+		case err != nil:
+			fault = err // no reason to end a session
 		}
+	}
+	if fault != nil && g.ctx.Err() == nil {
+		g.log.Error("opcua: could not check the users of the open sessions", slog.Any("error", fault))
 	}
 
 	g.mu.Lock()

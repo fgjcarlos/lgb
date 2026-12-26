@@ -199,8 +199,8 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 
 	// Build ONE shared write guard for every write surface (HTTP, DCMD and
 	// OPC UA). The guard reads the per-tag safety switches from the PLC store
-	// and the role×tag ACL from the ACL store. The OPC UA path never consults
-	// the ACL — its per-tag opt-in is the whole authorization decision.
+	// and the role×tag ACL from the ACL store. The OPC UA path consults the ACL
+	// for sessions with a user; anonymous ones only have the per-tag opt-in.
 	// (TWA-ENFORCE-2.1, TWA-OPCUA-3.3, T6)
 	tagReader := server.NewPLCStoreTagReader(plcStore)
 	guard := newWriteGuard(tagReader, aclStore)
@@ -364,6 +364,7 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	var _ server.OPCUAReloader = (*opcua.Server)(nil)
 	var _ server.SparkplugReloader = (*sparkplug.EdgeNode)(nil)
 	var opcuaSrv server.OPCUAServer
+	var uaSrv *opcua.Server // set together with opcuaSrv
 	if cfg.OPCUA.Enabled && plcMgr != nil {
 		if tagSrc, ok := plcMgr.(opcua.TagSource); ok {
 			// The OPC UA write surface shares the guard with the HTTP and DCMD
@@ -371,12 +372,13 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 			// the audit sink. (TWA-OPCUA-3.3, T6)
 			// liveCfg, not the frozen YAML cfg: the store is the PLC source
 			// of truth, and Reload keeps the address space following it. (#82)
-			opcuaSrv = opcua.New(&liveCfg, tagSrc, logger, opcua.Options{
+			uaSrv = opcua.New(&liveCfg, tagSrc, logger, opcua.Options{
 				Guard:  guard,
 				Writer: plcMgr,
 				Audit:  auditLog,
 				Tags:   tagReader,
 			})
+			opcuaSrv = uaSrv
 			logger.Info("opcua server created",
 				slog.String("component", "opcua"),
 				slog.Int("port", cfg.OPCUA.Port))
@@ -405,6 +407,11 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	if bkpSched != nil {
 		// Set before srv starts the scheduler, so no run is missed.
 		bkpSched.OnResult = srv.RecordScheduledBackup
+	}
+	if uaSrv != nil {
+		// Username logins share the HTTP login's limiter and audit trail.
+		// Set before srv.Run starts the OPC UA server.
+		uaSrv.SetUsers(srv)
 	}
 
 	// Store server reference for tests.
@@ -442,7 +449,7 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 //
 // The per-tag metadata comes from the PLC config store (passed in as the
 // TagReadable reader) and the role×tag ACL from the ACL store. The OPC UA path
-// never consults the ACL.
+// consults the ACL only for a session with a user.
 // (TWA-ENFORCE-2.1, T6)
 func newWriteGuard(tags writeguard.TagReadable, aclStore *aclstore.Store) *writeguard.Guard {
 	return writeguard.NewGuard(tags, aclStore)

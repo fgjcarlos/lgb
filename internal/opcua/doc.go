@@ -5,6 +5,8 @@
 // OPC UA variable node. Tag values are updated from the PLC Manager's
 // in-memory tag store.
 //
-// Security modes (None, Sign, SignAndEncrypt) and username/password
-// authentication are configurable via lgb.yaml.
+// Security modes (None, Sign, SignAndEncrypt) and anonymous access are
+// configurable via lgb.yaml. Username logins, checked against the gateway's
+// users, are accepted on SignAndEncrypt only. gopcua enforces the security of
+// the channel; sessions and identities are the session gate's (gate.go).
 package opcua

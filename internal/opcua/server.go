@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gopcua/opcua/id"
 	opcserver "github.com/gopcua/opcua/server"
 	"github.com/gopcua/opcua/ua"
 
@@ -84,8 +83,15 @@ type Server struct {
 	// attribute. When nil the server's own configuration is used.
 	tagMeta writeguard.TagReadable
 
+	// users authenticates username logins (see SetUsers).
+	users      Users
+	sweepEvery time.Duration
+	stopWait   time.Duration
+
 	mu      sync.Mutex
 	running bool
+	gate    *gate              // the sessions of srv
+	cancel  context.CancelFunc // ends the goroutines of srv
 }
 
 // New creates an OPC UA Server. The server is not started until Start is called.
@@ -94,6 +100,9 @@ type Server struct {
 // writer, audit sink). It is variadic so that the existing call sites
 // (New(cfg, tags, logger)) keep compiling: without options the server is
 // read-only and every write is denied.
+//
+// cfg.OPCUA.AllowAnonymous is taken as written: only config.Load defaults it to
+// true, so a hand-built config refuses anonymous clients.
 func New(cfg *config.Config, tags TagSource, log *slog.Logger, opts ...Options) *Server {
 	if log == nil {
 		log = slog.Default()
@@ -113,8 +122,14 @@ func New(cfg *config.Config, tags TagSource, log *slog.Logger, opts ...Options) 
 		writer:     o.Writer,
 		audit:      o.Audit,
 		tagMeta:    o.Tags,
+		sweepEvery: sweepInterval,
+		stopWait:   stopTimeout,
 	}
 }
+
+// SetUsers wires the user database behind username logins. It must be called
+// before Start; without it every username is refused.
+func (s *Server) SetUsers(users Users) { s.users = users }
 
 // mergeOptions merges two Options values: every non-nil field of next
 // overrides the corresponding field of base.
@@ -153,25 +168,46 @@ func (s *Server) Start(ctx context.Context) error {
 		port = 4840
 	}
 
-	srv, err := newOPCUAServer(s.cfg, host, port)
+	srv, key, err := newOPCUAServer(s.cfg, host, port)
 	if err != nil {
 		return err
 	}
+	up, err := openUpstream(srv)
+	if err != nil {
+		return err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	g := &gate{
+		srv:            srv,
+		up:             up,
+		mode:           securityMode(s.cfg.OPCUA.SecurityMode),
+		key:            key,
+		allowAnonymous: s.cfg.OPCUA.AllowAnonymous,
+		users:          s.users,
+		log:            s.log,
+		sessions:       make(map[string]*session),
+	}
+	g.ctx, g.cancel = context.WithCancel(runCtx)
+
 	s.reloadMu.Lock()
 	s.mu.Lock()
 	s.srv = srv // under mu: Health reads it concurrently
+	s.gate = g
+	s.cancel = cancel
 	s.mu.Unlock()
 	// Namespaces and nodes belong to the previous gopcua server, if any.
 	s.namespaces = make(map[string]*opcserver.NodeNameSpace)
 	s.nodeLevels = make(map[tagKey]ua.AccessLevelType)
 	s.reloadMu.Unlock()
 
-	// Register the gateway's Write handler BEFORE srv.Start(ctx): gopcua
-	// registers its default Write service inside Server.Start (initHandlers)
-	// and RegisterHandler does NOT override an already-registered handler.
-	// Without this the default service would replace the node's value callback
+	// Register every gated handler BEFORE srv.Start(ctx): gopcua registers its
+	// default services inside Server.Start (initHandlers) and RegisterHandler
+	// does NOT override an already-registered handler. The default services
+	// check no session, and its Write would replace the node's value callback
 	// and silently accept writes that never reach the PLC. (TWA-OPCUA-3.3)
-	srv.RegisterHandler(id.WriteRequest_Encoding_DefaultBinary, s.handleWriteRequest)
+	for typeID, handler := range g.handlers(s.writeHandler(g)) {
+		srv.RegisterHandler(typeID, handler)
+	}
 
 	s.populateAddressSpace()
 
@@ -183,60 +219,83 @@ func (s *Server) Start(ctx context.Context) error {
 		slog.String("host", host),
 		slog.Int("port", port))
 
-	go s.refreshLoop(ctx, srv)
-
 	// gopcua's Start is non-blocking: on success the server keeps running and
 	// only Stop clears the flag, so Stop still reaches srv.Close (#143).
-	if err = srv.Start(ctx); err != nil {
+	if err = srv.Start(runCtx); err != nil {
 		s.mu.Lock()
 		s.running = false
 		s.mu.Unlock()
+		g.close()
+		cancel()
 		if ctx.Err() == nil {
 			return fmt.Errorf("opcua: start: %w", err)
 		}
+		return nil
 	}
+
+	g.mu.Lock()
+	if !g.closed { // Stop may already have run
+		g.wg.Add(1)
+		go g.sweeper(s.sweepEvery)
+		go s.refreshLoop(runCtx, srv)
+	}
+	g.mu.Unlock()
 	return nil
 }
 
-func newOPCUAServer(cfg *config.Config, host string, port int) (*opcserver.Server, error) {
-	opts, err := serverOptions(cfg, host, port)
-	if err != nil {
-		return nil, err
+func securityMode(name string) ua.MessageSecurityMode {
+	switch name {
+	case "None":
+		return ua.MessageSecurityModeNone
+	case "Sign":
+		return ua.MessageSecurityModeSign
+	case "SignAndEncrypt":
+		return ua.MessageSecurityModeSignAndEncrypt
+	default:
+		return ua.MessageSecurityModeInvalid
 	}
-	return opcserver.New(opts...), nil
 }
 
-func serverOptions(cfg *config.Config, host string, port int) ([]opcserver.Option, error) {
+// newOPCUAServer also returns the private key, nil without security.
+func newOPCUAServer(cfg *config.Config, host string, port int) (*opcserver.Server, *rsa.PrivateKey, error) {
+	opts, key, err := serverOptions(cfg, host, port)
+	if err != nil {
+		return nil, nil, err
+	}
+	return opcserver.New(opts...), key, nil
+}
+
+// serverOptions sets the security gopcua enforces on every channel, and the
+// identity tokens it advertises; the session gate enforces those.
+func serverOptions(cfg *config.Config, host string, port int) ([]opcserver.Option, *rsa.PrivateKey, error) {
 	opts := []opcserver.Option{
 		opcserver.EndPoint(host, port),
-		opcserver.EnableAuthMode(ua.UserTokenTypeAnonymous),
 		opcserver.ServerName("LGB OPC UA Server"),
 	}
+	if cfg.OPCUA.AllowAnonymous {
+		opts = append(opts, opcserver.EnableAuthMode(ua.UserTokenTypeAnonymous))
+	}
+	mode := securityMode(cfg.OPCUA.SecurityMode)
+	if mode == ua.MessageSecurityModeSignAndEncrypt {
+		opts = append(opts, opcserver.EnableAuthMode(ua.UserTokenTypeUserName))
+	}
 
-	switch cfg.OPCUA.SecurityMode {
-	case "None":
-		opts = append(opts, opcserver.EnableSecurity("None", ua.MessageSecurityModeNone))
-	case "Sign", "SignAndEncrypt":
+	switch mode {
+	case ua.MessageSecurityModeNone:
+		return append(opts, opcserver.EnableSecurity("None", mode)), nil, nil
+	case ua.MessageSecurityModeSign, ua.MessageSecurityModeSignAndEncrypt:
 		cert, key, err := loadCertificate(cfg.OPCUA.CertFile, cfg.OPCUA.KeyFile)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-
-		mode := ua.MessageSecurityModeSign
-		if cfg.OPCUA.SecurityMode == "SignAndEncrypt" {
-			mode = ua.MessageSecurityModeSignAndEncrypt
-		}
-
-		opts = append(opts,
+		return append(opts,
 			opcserver.Certificate(cert),
 			opcserver.PrivateKey(key),
 			opcserver.EnableSecurity("Basic256Sha256", mode),
-		)
+		), key, nil
 	default:
-		return nil, fmt.Errorf("opcua: securityMode must be one of None, Sign, or SignAndEncrypt, got %q", cfg.OPCUA.SecurityMode)
+		return nil, nil, fmt.Errorf("opcua: securityMode must be one of None, Sign, or SignAndEncrypt, got %q", cfg.OPCUA.SecurityMode)
 	}
-
-	return opts, nil
 }
 
 func loadCertificate(certFile, keyFile string) ([]byte, *rsa.PrivateKey, error) {
@@ -277,8 +336,24 @@ func (s *Server) Stop() error {
 		return nil
 	}
 	s.running = false
+	// Sessions, their subscriptions and the password checks end first, so
+	// nothing is sent on a closed server. The context goes last: gopcua's
+	// request goroutine must drain the channels while they close.
+	if s.gate != nil {
+		done := make(chan struct{})
+		go func() { defer close(done); s.gate.close() }()
+		select {
+		case <-done:
+		case <-time.After(s.stopWait):
+			// The gateway must exit even if gopcua never lets go of a request.
+			s.log.Error("opcua: sessions did not end in time, stopping anyway")
+		}
+	}
 	if s.srv != nil {
 		s.srv.Close()
+	}
+	if s.cancel != nil {
+		s.cancel()
 	}
 	s.log.Info("opcua server stopped")
 	return nil
@@ -364,7 +439,7 @@ func (s *Server) buildAddressSpace() {
 // tag is no longer part of the address space, its live value otherwise.
 //
 // shortcut: a removed node's other attributes (BrowseName, AccessLevel...) stay
-// readable because gopcua v0.8 cannot delete nodes; drop the node instead if
+// readable because gopcua v0.9 cannot delete nodes; drop the node instead if
 // gopcua gains node removal.
 func (s *Server) tagValue(key tagKey) *ua.DataValue {
 	if sp := s.space.Load(); sp == nil {

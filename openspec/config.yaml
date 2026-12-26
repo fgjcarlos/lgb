@@ -3,11 +3,11 @@ schema: spec-driven
 
 project: lgb
 module: github.com/fgjcarlos/lgb
-go_version: "1.24.0"
+go_version: "1.25.0"
 
 context: |
-  Stack: Go 1.24.0 (pure-Go, no CGo), React + Vite + TypeScript (planned frontend)
-  Architecture: CLI/server binary at cmd/lgb; internal packages TBD by sdd-new
+  Stack: Go 1.25.0 (pure-Go, no CGo), React + Vite + TypeScript frontend in frontend/
+  Architecture: CLI/server binary at cmd/lgb; internal packages under internal/
   Database: SQLite via modernc.org/sqlite (pure-Go, CGO_ENABLED=0)
   Protocols: OPC UA (gopcua/opcua), MQTT (eclipse/paho.mqtt.golang), CIP (danomagnum/gologix)
   Backup: restic
@@ -16,7 +16,6 @@ context: |
 constraints:
   - Pure-Go only — no CGo dependencies ever (CGO_ENABLED=0 in CI)
   - Multi-platform: linux/amd64, linux/arm64, darwin/arm64, windows/amd64
-  - No source code yet — architecture defined by /sdd-new
 
 testing:
   strict_tdd: true

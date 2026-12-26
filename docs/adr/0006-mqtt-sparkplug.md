@@ -1,7 +1,7 @@
 # ADR-0006: MQTT + Sparkplug B — `paho.mqtt.golang` v1.5.1 + project-owned `internal/sparkplug`
 
 **Date**: 2026-05-23
-**Status**: Proposed
+**Status**: Accepted
 
 ## Decision
 

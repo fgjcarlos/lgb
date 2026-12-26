@@ -1,7 +1,9 @@
 openapi: 3.0.3
 info:
   title: LGB Gateway API
-  version: 0.6.0
+  # Version of the API contract, not of the gateway release: raise it when the
+  # contract changes.
+  version: 0.7.0
   description: |
     REST and realtime API surface for the LGB industrial IoT gateway.
 

@@ -1,7 +1,7 @@
 # ADR-0001: CLI framework — Cobra v1.10.2
 
 **Date**: 2026-05-23
-**Status**: Proposed
+**Status**: Accepted
 
 ## Decision
 

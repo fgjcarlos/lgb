@@ -1,7 +1,7 @@
 # ADR-0008: Backups — `restic` v0.18.0 as subprocess with `--json`
 
 **Date**: 2026-05-23
-**Status**: Proposed
+**Status**: Accepted
 
 ## Decision
 

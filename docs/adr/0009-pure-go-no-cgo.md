@@ -1,7 +1,7 @@
 # ADR-0009: Pure-Go / no CGo — all direct deps must compile `CGO_ENABLED=0` on all four targets
 
 **Date**: 2026-05-23
-**Status**: Proposed
+**Status**: Accepted
 
 ## Decision
 

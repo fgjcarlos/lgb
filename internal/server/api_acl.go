@@ -49,28 +49,11 @@ func (s *Server) registerACLRoutes(mux *http.ServeMux) {
 		return
 	}
 
-	if s.authTokens != nil {
-		adminMWs := []func(http.Handler) http.Handler{
-			s.authMiddleware(),
-			auth.RequireRole(auth.RoleAdmin),
-		}
-		mux.Handle("GET /api/acl/rules",
-			withMiddleware(http.HandlerFunc(s.handleListACLRules), adminMWs...))
-		mux.Handle("POST /api/acl/rules",
-			withMiddleware(http.HandlerFunc(s.handleCreateACLRule), adminMWs...))
-		mux.Handle("GET /api/acl/rules/{id}",
-			withMiddleware(http.HandlerFunc(s.handleGetACLRule), adminMWs...))
-		mux.Handle("PUT /api/acl/rules/{id}",
-			withMiddleware(http.HandlerFunc(s.handleUpdateACLRule), adminMWs...))
-		mux.Handle("DELETE /api/acl/rules/{id}",
-			withMiddleware(http.HandlerFunc(s.handleDeleteACLRule), adminMWs...))
-	} else {
-		mux.HandleFunc("GET /api/acl/rules", s.handleListACLRules)
-		mux.HandleFunc("POST /api/acl/rules", s.handleCreateACLRule)
-		mux.HandleFunc("GET /api/acl/rules/{id}", s.handleGetACLRule)
-		mux.HandleFunc("PUT /api/acl/rules/{id}", s.handleUpdateACLRule)
-		mux.HandleFunc("DELETE /api/acl/rules/{id}", s.handleDeleteACLRule)
-	}
+	s.handle(mux, "GET /api/acl/rules", s.handleListACLRules, auth.RoleAdmin)
+	s.handle(mux, "POST /api/acl/rules", s.handleCreateACLRule, auth.RoleAdmin)
+	s.handle(mux, "GET /api/acl/rules/{id}", s.handleGetACLRule, auth.RoleAdmin)
+	s.handle(mux, "PUT /api/acl/rules/{id}", s.handleUpdateACLRule, auth.RoleAdmin)
+	s.handle(mux, "DELETE /api/acl/rules/{id}", s.handleDeleteACLRule, auth.RoleAdmin)
 }
 
 // parseACLRuleID extracts and validates the {id} path value.

@@ -67,16 +67,7 @@ func (s *Server) registerWriteRoutes(mux *http.ServeMux) {
 	if s.plcStore == nil || s.writeGuard == nil {
 		return
 	}
-	if s.authTokens != nil {
-		mws := []func(http.Handler) http.Handler{
-			s.authMiddleware(),
-			auth.RequireRole(auth.RoleViewer, auth.RoleOperator, auth.RoleAdmin),
-		}
-		mux.Handle("POST /api/plcs/{plc}/tags/{tag}/write",
-			withMiddleware(http.HandlerFunc(s.handleWriteTag), mws...))
-	} else {
-		mux.HandleFunc("POST /api/plcs/{plc}/tags/{tag}/write", s.handleWriteTag)
-	}
+	s.handle(mux, "POST /api/plcs/{plc}/tags/{tag}/write", s.handleWriteTag, viewerUp...)
 }
 
 // handleWriteTag serves POST /api/plcs/{plc}/tags/{tag}/write.

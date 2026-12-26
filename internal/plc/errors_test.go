@@ -23,10 +23,10 @@ func TestTranslateError(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name       string
-		err        error
-		op         string
-		tag        string
+		name         string
+		err          error
+		op           string
+		tag          string
 		wantSentinel error
 	}{
 		{

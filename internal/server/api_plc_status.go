@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/fgjcarlos/lgb/internal/auth"
 	"github.com/fgjcarlos/lgb/internal/plc"
 )
 
@@ -92,19 +91,8 @@ var _ plcDiagnosticsProvider = (*plc.Manager)(nil)
 // they are registered regardless of whether a store is wired. Viewer+ when
 // auth is enabled.
 func (s *Server) registerPLCStatusRoute(mux *http.ServeMux) {
-	s.registerViewerRoute(mux, "GET /api/plcs/{name}/status", s.handlePLCStatus)
-	s.registerViewerRoute(mux, "GET /api/diagnostics", s.handleDiagnostics)
-}
-
-func (s *Server) registerViewerRoute(mux *http.ServeMux, pattern string, h http.HandlerFunc) {
-	if s.authTokens == nil {
-		mux.HandleFunc(pattern, h)
-		return
-	}
-	// RequireRole is an exact-match allowlist, so viewer+ lists every role.
-	mux.Handle(pattern, withMiddleware(h,
-		s.authMiddleware(),
-		auth.RequireRole(auth.RoleViewer, auth.RoleOperator, auth.RoleAdmin)))
+	s.handle(mux, "GET /api/plcs/{name}/status", s.handlePLCStatus, viewerUp...)
+	s.handle(mux, "GET /api/diagnostics", s.handleDiagnostics, viewerUp...)
 }
 
 // handleDiagnostics returns the operational status of every managed PLC,

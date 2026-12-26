@@ -499,10 +499,16 @@ func TestEdgeNode_DCMD_InvokesCommandHandler(t *testing.T) {
 	t.Parallel()
 
 	var cmdMu sync.Mutex
-	var commands []struct{ Device, Tag string; Value any }
+	var commands []struct {
+		Device, Tag string
+		Value       any
+	}
 	onCmd := func(deviceID, tag string, value any) {
 		cmdMu.Lock()
-		commands = append(commands, struct{ Device, Tag string; Value any }{deviceID, tag, value})
+		commands = append(commands, struct {
+			Device, Tag string
+			Value       any
+		}{deviceID, tag, value})
 		cmdMu.Unlock()
 	}
 
@@ -562,7 +568,10 @@ func TestEdgeNode_SetCommandHandler_PostConstruction(t *testing.T) {
 	t.Parallel()
 
 	var cmdMu sync.Mutex
-	var called []struct{ Device, Tag string; Value any }
+	var called []struct {
+		Device, Tag string
+		Value       any
+	}
 
 	mc := &mockMQTTClient{}
 	// Create EdgeNode WITHOUT an OnCommand — simulates cmd/lgb creating the node
@@ -578,7 +587,10 @@ func TestEdgeNode_SetCommandHandler_PostConstruction(t *testing.T) {
 	// Wire the handler AFTER construction, BEFORE Start.
 	handler := func(deviceID, tag string, value any) {
 		cmdMu.Lock()
-		called = append(called, struct{ Device, Tag string; Value any }{deviceID, tag, value})
+		called = append(called, struct {
+			Device, Tag string
+			Value       any
+		}{deviceID, tag, value})
 		cmdMu.Unlock()
 	}
 	en.SetCommandHandler(handler)

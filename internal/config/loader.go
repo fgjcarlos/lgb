@@ -130,10 +130,8 @@ func buildEnvKeyMap(t reflect.Type, prefix string) map[string]string {
 //   - ErrConfigMissing    — file not found
 //   - ErrConfigPermission — file not readable
 //
-// Note: Load does NOT call Validate. Callers should call cfg.Validate() after
-// Load if strict validation is required (e.g. lgb server startup). This allows
-// loading a config for inspection purposes (lgb config validate) even when it
-// has violations.
+// Note: Load does NOT call Validate, so that lgb config validate can inspect a
+// config with violations. lgb server validates it before starting (#168).
 func Load(path string) (*Config, error) {
 	k := koanf.New(".")
 

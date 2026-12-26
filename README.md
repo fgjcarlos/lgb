@@ -208,8 +208,9 @@ openssl rand -hex 32
 ### Checking the configuration
 
 `lgb config validate --config lgb.yaml` reports invalid values, and warns about
-settings LGB does not know, such as a misspelled name. The gateway logs the
-same warning when it starts. Changes to the file need a restart; PLCs are
+settings LGB does not know, such as a misspelled name. `lgb server` makes the
+same checks: it does not start with an invalid value, and logs the unknown
+settings. Changes to the file need a restart; PLCs are
 managed from the web UI and the API after the first start.
 
 ### Monitoring

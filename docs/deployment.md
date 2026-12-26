@@ -152,7 +152,7 @@ audit:
 
 Before an event would take `events.jsonl` over `maxSizeMB`, the gateway renames it to `events-<UTC timestamp>.jsonl` and starts a new one. Rotated files whose last event is older than `retentionDays` are deleted when the gateway starts and at each rotation, so an event is kept **at least** that long, often longer. Only files named that way are deleted. A file left over the limit by an earlier version is rotated at the first event and kept whole until its newest event expires.
 
-If the rename fails, the gateway logs a warning and keeps appending to the current file. If a new file cannot be opened, events are not stored and OPC UA writes are refused until it can. The `lgb users` commands append to the log but never rotate it.
+If `events.jsonl` is deleted or moved while the gateway runs, it starts a new one at the next event. If the rename fails, the gateway logs a warning and keeps appending to the current file. If a new file cannot be opened, events are not stored and OPC UA writes are refused until it can. The `lgb users` commands append to the log but never rotate it.
 
 An OPC UA write is recorded as `outcome=allow` before it reaches the PLC. If the PLC then rejects it, a second event with `outcome=failed` and the reason follows.
 
@@ -166,7 +166,7 @@ A write rule is stale when its PLC, or its tag in that PLC, no longer exists. De
 
 A session is one sign-in and its token refreshes. Signing out revokes it: its tokens are rejected even though they have not expired, and the user's other sessions keep working. An admin ends every session of a user with **End sessions** on the Users page (`DELETE /api/users/{id}/sessions`); changing the password, or deleting the user, does so too. Revocations are kept in `users.db`, so restoring an older copy of it also restores the sessions that were ended since that copy.
 
-Upgrading signs nobody out. Once upgraded, do not go back to an earlier version without changing `auth.jwtSecret`: it does not check revocations, so signed-out tokens that have not expired would work again.
+Upgrading signs nobody out. A copy of a token that was refreshed before the upgrade cannot be linked to its session: it lasts until it expires, or until the user's sessions are ended. Once upgraded, do not go back to an earlier version without changing `auth.jwtSecret`: it does not check revocations, so signed-out tokens that have not expired would work again.
 
 ## Managing users from the command line
 
@@ -181,6 +181,58 @@ lgb users reset-password <username>
 ```
 
 `create` reads the password like `reset-password`. Every change is audited with `username: "cli"`; if the audit log cannot be opened, nothing is changed. No command creates a missing `users.db`: check `--data-dir` if it reports none.
+
+## OPC UA access
+
+```yaml
+opcua:
+  enabled: true
+  host: "0.0.0.0"                # address to listen on
+  port: 4840
+  securityMode: "SignAndEncrypt" # None, Sign or SignAndEncrypt
+  allowAnonymous: false          # LGB_OPCUA_ALLOWANONYMOUS, default true
+  # certFile and keyFile: the server's RSA certificate and key, see SECURITY.md
+```
+
+**`allowAnonymous` is `true` by default** so that existing installations keep working. It is insecure: anyone who reaches the port reads every tag and writes the ones that are OPC UA-writable, whatever the Write ACL says. Set it to `false` to require a user. That needs `securityMode: SignAndEncrypt`; otherwise the gateway does not start.
+
+### Security modes
+
+The gateway accepts only the configured mode, with the `Basic256Sha256` policy for `Sign` and `SignAndEncrypt`. On a secured server an unencrypted channel can only ask for the endpoints.
+
+The client certificate is **not** checked against a trust list: any client with an RSA certificate of 2048 to 4096 bits can open a secured channel. The certificate does not identify anyone; only the username does.
+
+### Users
+
+A client signs in with the username and password of a gateway user. Passwords are accepted on `SignAndEncrypt` only; in other modes a username is refused without looking at the password. The login limits are those of the web sign-in and are shared with it: a client retrying a wrong password also locks that user out of the web UI. Sign-ins are audited as `login` and `login_failed` with `source=opcua`, and every write carries the username and the client's IP address. `server.trustedProxies` does not apply to OPC UA.
+
+| Session | Read, browse, subscribe | Write a tag |
+|---------|-------------------------|-------------|
+| Anonymous (only with `allowAnonymous: true`) | every tag | `writable` and `opcua_write_enabled` |
+| `viewer`, `operator` or `admin` user | every tag | `writable`, `opcua_write_enabled`, and a **Write ACL** rule for the role |
+
+No role may write without a rule, `admin` included.
+
+A change of role or of the Write ACL applies to the next write. Deleting the user, changing the password or **End sessions** ends the user's OPC UA sessions and their subscriptions within a few seconds (the gateway checks every 2 seconds).
+
+### Sessions
+
+A session ends when it is idle longer than its timeout (the client's request, between 100 ms and 1 hour, otherwise 60 seconds) or when its connection is lost: a client that reconnects later than about 2 seconds gets a new session, as most do on their own. At most 500 sessions can be active, 400 of them anonymous so that these cannot lock the users out (more are refused with `BadTooManySessions`), and 100 can be waiting to sign in (the oldest is dropped). The publishing interval is at least 50 ms.
+
+### Client setup
+
+- Endpoint: `opc.tcp://<gateway name or address>:<port>`.
+- **Discovery answers with the URL the client used**, so it also works with the default `host` (`0.0.0.0`), behind a published container port and by name.
+- Security: the configured mode, policy `Basic256Sha256`, and a client application certificate with an RSA key. Configure the client to trust the server certificate.
+- Authentication: username and password on `SignAndEncrypt`, or anonymous while it is allowed.
+
+[`examples/opcua-client`](../examples/opcua-client) is a read-only anonymous client.
+
+### Upgrading
+
+- **`Sign` and `SignAndEncrypt` installations must reconfigure their clients.** Before this version these modes did not work with encrypted clients, and any client could connect without security. Each client must now use the configured mode with the `Basic256Sha256` policy; unencrypted clients are refused.
+- Every request needs an activated session, bound to the channel it was opened on. Compliant clients are not affected.
+- Anonymous clients of `None` installations keep working until `allowAnonymous` is set to `false`.
 
 ## Behind a reverse proxy
 

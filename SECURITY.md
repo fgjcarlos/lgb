@@ -29,11 +29,21 @@ empty, the server exits before binding the socket. For certificate sources (Let'
 Encrypt, internal CA, self-signed for dev) and full setup steps, see
 [docs/deployment.md](docs/deployment.md).
 
-## OPC UA Certificates
+## OPC UA Access and Certificates
 
-`opcua.securityMode: None` is an explicit insecure opt-in. For networked
-deployments, use `Sign` or `SignAndEncrypt` and provide an RSA certificate/key
-pair. Secure OPC UA modes fail fast when either path is empty or missing.
+`opcua.securityMode: None` and `opcua.allowAnonymous: true` (the default) are
+insecure: with them, anyone who reaches the port can read every tag and write the
+OPC UA-writable ones. For networked deployments, use `SignAndEncrypt`, set
+`allowAnonymous: false` so that clients sign in as gateway users, and provide an
+RSA certificate/key pair. Secure OPC UA modes fail fast when either path is empty
+or missing.
+
+The server does not check client certificates against a trust list; only the
+username identifies a client. Passwords are accepted on `SignAndEncrypt` only.
+
+Before version 0.3.0, `Sign` and `SignAndEncrypt` did not work with encrypted
+clients and any client could connect without security. See "OPC UA access" in
+[docs/deployment.md](docs/deployment.md) for roles, client setup and upgrading.
 
 Example self-signed certificate for local testing:
 
@@ -53,12 +63,13 @@ opcua:
   host: "0.0.0.0"
   port: 4840
   securityMode: "SignAndEncrypt"
+  allowAnonymous: false
   certFile: "/path/to/opcua-server.crt"
   keyFile: "/path/to/opcua-server.key"
 ```
 
-Use certificates issued by your site CA in production and distribute trust to OPC
-UA clients according to your plant's trust-list process. Keep the private key
+Use certificates issued by your site CA in production and have OPC UA clients
+trust the server certificate according to your plant's process. Keep the private key
 readable only by the LGB process user.
 
 ## HTTP Security Headers

@@ -298,7 +298,7 @@ The file `docs/adr/0000-template.md` MUST exist and follow the canonical ADR tem
 | 0002 | Config loader — koanf v2 with `LGB_{SECTION}_{FIELD}` env overlay |
 | 0003 | Logging — `log/slog` stdlib |
 | 0004 | PLC driver — `danomagnum/gologix` v0.41.0-beta |
-| 0005 | OPC UA library — `gopcua/opcua` v0.8.0 with mandatory Phase 1 spike |
+| 0005 | OPC UA library — `gopcua/opcua` with mandatory Phase 1 spike |
 | 0006 | MQTT + Sparkplug B — `eclipse/paho.mqtt.golang` v1.5.1 |
 | 0007 | Historian — `modernc.org/sqlite` v1.50.1 |
 | 0008 | Backups — `restic` v0.18.0 subprocess |

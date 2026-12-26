@@ -63,7 +63,7 @@ components:
           example: tag.write
         username:
           type: string
-          description: Actor. Absent when there is none, as for OPC UA and DCMD writes.
+          description: Actor. Absent when there is none, as for DCMD and anonymous OPC UA writes.
         target_id:
           type: integer
         detail:
@@ -345,10 +345,10 @@ components:
           default: false
           description: >
             Per-tag opt-in for OPC UA writes. When false (the default), OPC UA writes
-            to this tag are denied — independent of the role×tag ACL, which the OPC UA
-            surface never consults. A write via OPC UA requires both writable=true and
-            opcua_write_enabled=true; the master writable switch still applies to every
-            surface.
+            to this tag are denied, whatever the role×tag ACL says. A write via OPC UA
+            requires both writable=true and opcua_write_enabled=true and, for a
+            session signed in as a user, an ACL rule for the user's role. Anonymous
+            sessions have no ACL check.
         deadband:
           type: object
           description: >

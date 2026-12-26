@@ -50,6 +50,8 @@ The following fields MUST be present after load+validation or MUST resolve to th
 | `historian.retentionDays` | NO | `90` | Integer 0–36500; `0` disables the historian. Global default for tags without a PLC or tag override |
 | `audit.maxSizeMB` | NO | `10` | Integer 1–1024; size at which the audit file is rotated; `0` means the default |
 | `audit.retentionDays` | NO | `365` | Integer 0–36500; minimum days rotated audit events are kept; `0` keeps them forever |
+| `opcua.securityMode` | conditional | — | `None`, `Sign` or `SignAndEncrypt`; required when `opcua.enabled`. The secured modes need `opcua.certFile` and `opcua.keyFile` |
+| `opcua.allowAnonymous` | NO | `true` | Whether OPC UA clients may connect without credentials. Env: `LGB_OPCUA_ALLOWANONYMOUS` |
 | `plcs[i].retentionDays` | NO | `0` | Integer 0–36500; retention for this PLC's tags; `0` inherits `historian.retentionDays` |
 | `plcs[i].tags[j].retentionDays` | NO | `0` | Integer 0–36500; overrides the PLC and global retention for this tag; `0` inherits |
 
@@ -73,6 +75,13 @@ The loader MUST validate the loaded config against the schema after merging all 
 - `historian.retentionDays` is a positive integer if non-zero and at most 36500
 - `plcs[i].retentionDays` and `plcs[i].tags[j].retentionDays` are between 0 and 36500
 - `audit.maxSizeMB` is between 0 (default) and 1024, and `audit.retentionDays` between 0 and 36500
+- when `opcua.enabled`, `opcua.allowAnonymous: false` requires `opcua.securityMode: SignAndEncrypt`; the violation names both settings
+
+#### Scenario: Anonymous OPC UA access turned off without encryption
+
+- GIVEN `opcua.enabled: true`, `opcua.allowAnonymous: false` and `opcua.securityMode: "Sign"`
+- WHEN `Validate()` is called
+- THEN the error wraps `ErrConfigInvalid` and names `opcua.allowAnonymous` and `opcua.securityMode`
 
 #### Scenario: All violations reported at once
 

@@ -225,8 +225,9 @@ export function ACL() {
       <header>
         <h1 className="text-2xl font-semibold">Write Permissions</h1>
         <p className="text-sm text-muted-foreground">
-          Role × tag write-permission matrix. Each cell grants a role HTTP write
-          access to a specific tag. Admin only.
+          Role × tag write-permission matrix. Each cell lets the users of a
+          role write a tag from the web, the API or a signed-in OPC UA client.
+          Admin only.
         </p>
       </header>
 
@@ -276,7 +277,7 @@ export function ACL() {
                       {!tag.writable && (
                         <span
                           className="ml-1 text-[10px] text-muted-foreground"
-                          title="Master switch off — HTTP writes will be denied regardless of ACL"
+                          title="Master switch off — writes are denied regardless of ACL"
                         >
                           (read-only)
                         </span>

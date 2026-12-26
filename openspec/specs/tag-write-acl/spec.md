@@ -11,9 +11,9 @@ type: new
 
 ## Purpose
 
-Defines the `internal/aclstore` package (SQLite role×tag ACL store), the `internal/writeguard` package (enforcement core — `AuthorizeHTTP`, `AuthorizeDCMD` and `AuthorizeOPCUA`), the HTTP tag-write endpoint, the Sparkplug DCMD and OPC UA write surfaces, and the admin ACL management API. This capability is the first live write path for the LGB gateway. All write attempts — regardless of surface — go through surface-specific enforcement functions and are audited.
+Defines the `internal/aclstore` package (SQLite role×tag ACL store), the `internal/writeguard` package (enforcement core — `AuthorizeHTTP`, `AuthorizeDCMD`, `AuthorizeOPCUA` and `AuthorizeOPCUAUser`), the HTTP tag-write endpoint, the Sparkplug DCMD and OPC UA write surfaces, and the admin ACL management API. This capability is the first live write path for the LGB gateway. All write attempts — regardless of surface — go through surface-specific enforcement functions and are audited.
 
-The design originally sketched a single `Authorize(ctx, WriteRequest)` function branching on a `Source` enum. As-built uses one top-level function per surface (`AuthorizeHTTP`, `AuthorizeDCMD` and `AuthorizeOPCUA`) whose type signatures make it structurally impossible to call the wrong gate for a given surface. The behavioral requirements below fully reflect that model.
+The design originally sketched a single `Authorize(ctx, WriteRequest)` function branching on a `Source` enum. As-built uses top-level functions per surface (`AuthorizeHTTP`, `AuthorizeDCMD`, and `AuthorizeOPCUA` / `AuthorizeOPCUAUser` for anonymous and signed-in OPC UA sessions) whose type signatures make it structurally impossible to call the wrong gate for a given surface. The behavioral requirements below fully reflect that model.
 
 ---
 
@@ -188,15 +188,25 @@ and role. Enforcement:
 2. **Layer 2 — DCMD flag**: if `tag.DCMDEnabled == false`, return `Decision{Allowed: false, Reason: "dcmd not enabled"}`.
 3. If both layers pass, return `Decision{Allowed: true}`.
 
-**OPC UA path**: `AuthorizeOPCUA(ctx, plcName, tagName string) Decision`. There is NO actor, NO role, and NO ACL lookup. Enforcement:
+**OPC UA path, anonymous session**: `AuthorizeOPCUA(ctx, plcName, tagName string) Decision`. There is NO actor, NO role, and NO ACL lookup. Enforcement:
 
 1. **Layer 1 — master switch**: if `tag.Writable == false`, return `Decision{Allowed: false, Reason: "tag not writable"}`.
 2. **Layer 2 — OPC UA flag**: if `tag.OPCUAEnabled == false`, return `Decision{Allowed: false, Reason: "opcua not enabled"}`.
 3. If both layers pass, return `Decision{Allowed: true}`.
 
-Neither function performs the actual write or audit — callers do that after receiving the decision. The three
-functions MUST NOT share an ACL-consulting code branch. An ACL rule allowing an operator to write a tag via HTTP
-does NOT affect `AuthorizeDCMD` or `AuthorizeOPCUA` in any way.
+**OPC UA path, signed-in session**: `AuthorizeOPCUAUser(ctx, actor, plcName, tagName) Decision`. The two layers of
+`AuthorizeOPCUA` and then **Layer 3 — ACL**: if `aclStore.CanWrite(ctx, actor.Role, plcName, tagName)` is false or
+fails, return `Decision{Allowed: false, Reason: "acl deny"}`.
+
+No function performs the actual write or audit — callers do that after receiving the decision. An ACL rule allowing
+an operator to write a tag does NOT affect `AuthorizeDCMD` or `AuthorizeOPCUA` in any way.
+
+#### Scenario: A signed-in OPC UA session needs the ACL rule of its role
+
+- GIVEN tag `Feed.Rate` has `Writable=true` and `OPCUAEnabled=true`
+- AND an ACL rule grants `operator`, and no other role, write on `Feed.Rate`
+- WHEN `AuthorizeOPCUAUser` is called
+- THEN it allows the `operator` role and denies `viewer` and `admin` with reason `"acl deny"`
 
 #### Scenario: Writable=false denies every role including admin (HTTP)
 
@@ -453,9 +463,10 @@ The DCMD handler MUST NOT call `aclStore.CanWrite` or `AuthorizeHTTP`. No MQTT c
 
 The gateway's OPC UA server MUST accept inbound OPC UA `Write` requests on tag nodes and route them through the
 shared write guard. **OPC UA writes are OFF by default.** A tag is OPC UA-writable only when BOTH
-`tag.Writable == true` AND `tag.OPCUAEnabled == true`. There is NO role lookup, NO actor resolution, and NO ACL
-consultation for OPC UA writes: the OPC UA server runs anonymous user tokens, so there is no principal to
-authorize — the per-tag `opcua_write_enabled` flag IS the entire OPC UA authorization decision.
+`tag.Writable == true` AND `tag.OPCUAEnabled == true`. For an anonymous session there is NO role lookup and NO ACL
+consultation: the per-tag `opcua_write_enabled` flag, with `Writable`, IS the authorization decision. A session
+signed in as a user ALSO needs the ACL rule of the user's role, read from the user database at every write
+(TWA-OPCUA-3.4). A write whose user cannot be verified MUST be denied.
 
 The gateway MUST install its own OPC UA `Write` handler on the gopcua server **before** the server starts serving.
 The handler MUST NOT mutate the address space: a write either reaches the PLC through the guard or is rejected with
@@ -469,14 +480,15 @@ The handler MUST:
    `ua.StatusBadAttributeIDInvalid`.
 2. Convert the written value to the tag's declared type. A value that cannot be converted MUST be rejected with
    `ua.StatusBadTypeMismatch`, audited as a deny, and MUST NOT reach the PLC.
-3. Call `AuthorizeOPCUA(ctx, plcName, tagName)` — no actor, no role, no credential lookup.
+3. Call `AuthorizeOPCUA(ctx, plcName, tagName)` for an anonymous session, or `AuthorizeOPCUAUser` with the user's
+   current role for a signed-in one.
 4. On allow: emit the audit event with `source="opcua"` **before** the write, then call `Driver.WriteTag` and answer `ua.StatusOK`. An audit event that cannot be persisted MUST stop the write: the setpoint MUST NOT change and the answer MUST be `ua.StatusBadInternalError`. A physical write therefore always carries its audit trail.
 5. On deny: emit an audit event with `outcome="deny"`, `source="opcua"`, and answer `ua.StatusBadUserAccessDenied`.
-6. On PLC write error: answer `ua.StatusBadInternalError`. The attempt's single audit event was already persisted
-   before the write, so no second event is emitted.
+6. On PLC write error: answer `ua.StatusBadInternalError` and emit a second audit event with `outcome="failed"` and
+   the reason.
 
-The handler MUST NOT call `aclStore.CanWrite` or `AuthorizeHTTP`. An operator-level HTTP ACL rule granting write on a
-tag does NOT enable OPC UA writes to that tag, and `dcmd_enabled` does NOT enable OPC UA writes to that tag.
+The handler MUST NOT call `AuthorizeHTTP`, and MUST NOT consult the ACL for an anonymous session. An ACL rule does
+NOT enable OPC UA writes to a tag that is not opted in, and `dcmd_enabled` does NOT enable OPC UA writes.
 
 When the OPC UA server is constructed without a write guard, without a PLC writer or without an audit sink, every
 write attempt MUST be denied with `ua.StatusBadUserAccessDenied` (and audited as a deny whenever a sink is
@@ -488,7 +500,7 @@ Each tag node MUST expose an `AccessLevel` attribute: `CurrentRead` when the tag
 #### Scenario: (a) OPC UA write proceeds when both flags are true
 
 - GIVEN tag `Feed.Rate` has `Writable=true` AND `OPCUAEnabled=true`
-- WHEN an OPC UA client writes `3.0` to the `Feed.Rate` node
+- WHEN an anonymous OPC UA client writes `3.0` to the `Feed.Rate` node
 - THEN `Driver.WriteTag("Feed.Rate", 3.0)` is called
 - AND the write is answered with `ua.StatusOK`
 - AND an audit event with `action="tag.write"`, `outcome="allow"`, `source="opcua"` is recorded
@@ -515,7 +527,7 @@ Each tag node MUST expose an `AccessLevel` attribute: `CurrentRead` when the tag
 #### Scenario: (d) OPC UA deny audit records source=opcua with no actor
 
 - GIVEN any tag with `OPCUAEnabled=false`
-- WHEN an OPC UA write is denied
+- WHEN a write of an anonymous session is denied
 - THEN the audit event contains `source="opcua"`
 - AND the audit event does NOT contain an actor username or role field (or records them as empty/absent)
 
@@ -558,6 +570,35 @@ Each tag node MUST expose an `AccessLevel` attribute: `CurrentRead` when the tag
 
 ---
 
+### [TWA-OPCUA-3.4] OPC UA sessions and authentication
+
+- Every request except discovery (FindServers, FindServersOnNetwork, GetEndpoints, RegisterServer) MUST have an
+  activated session on the secure channel it belongs to. Moving a session to another channel needs its token and, on
+  a secured server, the signature of the client that created it.
+- A secured server MUST accept sessions only on a channel with the configured mode and the Basic256Sha256 policy.
+- Anonymous sessions MUST be refused when `opcua.allowAnonymous` is false.
+- A username MUST be accepted only on `SignAndEncrypt`, with an RSA-OAEP encrypted password bound to the server
+  nonce; elsewhere it is refused without looking at the password. The credential check, its limiter and its
+  `login` / `login_failed` events (`source=opcua`) are those of the HTTP login.
+- A refused re-login MUST leave the session as it was.
+- A session MUST end, with its subscriptions, within the sweep period (2 s) when its user is deleted, changes
+  password or has their sessions ended, when it is idle beyond its timeout, or when its channel is gone.
+- At most 500 sessions are active (`BadTooManySessions`) and 100 await activation.
+
+#### Scenario: A request without a session is refused
+
+- GIVEN a client that has opened a secure channel and no session
+- WHEN it sends a Read, Browse, Write or CreateSubscription
+- THEN it is answered `Bad_SessionIdInvalid` and nothing is read or written
+
+#### Scenario: A deleted user loses the open session
+
+- GIVEN a signed-in session with a running subscription
+- WHEN the user is deleted
+- THEN within the sweep period the session and the subscription end and the connection is closed
+
+---
+
 ### [TWA-AUDIT-4.1] Audit every write attempt
 
 Every write attempt — whether allowed or denied, whether via HTTP, DCMD or OPC UA — MUST emit one
@@ -567,13 +608,13 @@ when the PLC write then fails it MUST emit a second event with `outcome=failed` 
 | Field | Value |
 |-------|-------|
 | `Action` | `"tag.write"` |
-| `ActorUsername` | username from JWT claims (HTTP path); empty string `""` (DCMD and OPC UA paths — no actor) |
+| `ActorUsername` | username from JWT claims (HTTP path) or of the OPC UA session; empty string `""` for DCMD and anonymous OPC UA writes |
+| `IP` | the client's address (HTTP and OPC UA paths) |
 | `TargetID` | unused; zero value (`int64(0)`). With `omitempty`, the field is absent from the JSON output. PLC identity is carried by name in `Detail`, not as an id. |
 | `Detail` | flat `key=value` string: `"plc=<plc> tag=<tag> value=<value> outcome=<allow\|deny\|failed> source=<http\|dcmd\|opcua>"`, with ` reason=<reason>` appended when a reason is present. NOT JSON — the whole `AuditEvent` is already JSON-encoded to `events.jsonl`, so JSON inside `Detail` would be double-encoded. |
 
 The `plc` and `source` fields MUST always be present in `Detail`; `source` MUST be one of `"http"`, `"dcmd"` or
-`"opcua"`. For DCMD and OPC UA audit events, no role or actor-username information is included — those surfaces have
-no actor. A denied write MUST still produce an audit event. Audit MUST fire before the handler returns.
+`"opcua"`. DCMD and anonymous OPC UA audit events include no role or actor username — they have no actor. A denied write MUST still produce an audit event. Audit MUST fire before the handler returns.
 `auditLog` calls MUST be nil-safe.
 
 #### Scenario: Denied HTTP write still produces an audit event with source=http
@@ -610,7 +651,7 @@ no actor. A denied write MUST still produce an audit event. Audit MUST fire befo
 - GIVEN tag `Feed.Rate` has `OPCUAEnabled=false`
 - WHEN an OPC UA write is denied
 - THEN an audit event with `action="tag.write"`, `outcome="deny"`, `source="opcua"` is recorded
-- AND `ActorUsername` is `""` (empty — OPC UA carries no authenticated principal)
+- AND `ActorUsername` is the session's username, empty for an anonymous session
 - AND the audit event is recorded before the write response is returned
 
 ---
@@ -744,6 +785,8 @@ Note on plc/tag existence validation: the ACL store accepts free-form `plc`/`tag
 | TWA-OPCUA-3.3 | (h) A write whose audit event cannot be persisted never reaches the PLC | Unit |
 | TWA-OPCUA-3.3 | (i) A write without an audit sink is denied | Unit |
 | TWA-OPCUA-3.3 | (g) A denied write never mutates the read path | Unit |
+| TWA-OPCUA-3.4 | A request without a session is refused | Integration |
+| TWA-OPCUA-3.4 | A deleted user loses the open session | Integration |
 | TWA-AUDIT-4.1 | Denied HTTP write produces audit event with source=http | Unit |
 | TWA-AUDIT-4.1 | Allowed HTTP write produces audit event with source=http | Unit |
 | TWA-AUDIT-4.1 | Denied DCMD write produces audit event with source=dcmd and no role | Unit |

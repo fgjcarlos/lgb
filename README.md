@@ -64,7 +64,7 @@ LGB stays intentionally focused:
 
 - Up to ~10 ControlLogix / CompactLogix PLCs in a single gateway instance
 - EtherNet/IP (CIP) driver via `gologix`, with Multi-Service Packet batching
-- OPC UA server (bidirectional) via `gopcua/opcua`
+- OPC UA server (bidirectional) via `gopcua/opcua`, anonymous or with the gateway's users
 - MQTT Sparkplug B Edge Node (bidirectional) via `eclipse/paho.mqtt.golang` and a project-owned Sparkplug protocol layer
 - Visual PLC connection management with hot-reload (add / remove a PLC without restart)
 - Tag mapping editor with explicit writable ACL per tag
@@ -205,6 +205,15 @@ Generate a suitable value with:
 ```sh
 openssl rand -hex 32
 ```
+
+### OPC UA access
+
+The OPC UA server accepts **anonymous clients by default**. Set
+`opcua.allowAnonymous: false` with `securityMode: SignAndEncrypt` to require the
+username and password of a gateway user. See
+[OPC UA access](docs/deployment.md#opc-ua-access) for what each role can do,
+client setup, and what changes when upgrading a `Sign` or `SignAndEncrypt`
+installation.
 
 ### Checking the configuration
 

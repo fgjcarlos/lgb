@@ -37,6 +37,8 @@ build-with-ui: frontend-install frontend-build
 
 test:
 	go test ./... -race -count=1
+	# Skipped above: gopcua races with itself when it renews a token.
+	go test ./internal/opcua -run TestChannel_TokenRenewalKeepsTheSession -count=1
 
 # Packages holding tests with the integration build tag, found by the tag so a
 # new one is never left out.

@@ -46,6 +46,7 @@ INTEGRATION_PKGS = $(sort $(dir $(shell grep -rl --include='*_test.go' '^//go:bu
 ## (in-process, needs ports 44818/tcp and 2222/udp free) and an MQTT broker that
 ## accepts anonymous clients on 127.0.0.1:1883 (or LGB_TEST_MQTT_BROKER), e.g.:
 ##   docker run --rm -p 127.0.0.1:1883:1883 eclipse-mosquitto:2.0 mosquitto -c /mosquitto-no-auth.conf
+## The broker outage test also runs its own containers, so it needs docker.
 ## A missing service fails the run instead of skipping the test.
 test-integration:
 	LGB_TEST_REQUIRE_SERVICES=1 go test -tags integration -race -count=1 $(addprefix ./,$(INTEGRATION_PKGS))

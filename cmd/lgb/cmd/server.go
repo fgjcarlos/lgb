@@ -232,9 +232,19 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	// liveCfg, not the frozen YAML cfg, so PLCs managed in the UI are born too.
 	var spNode server.SparkplugNode
 	if cfg.MQTT.GroupID != "" {
+		// Store and forward (#192). The deferred Close runs after srv.Run has
+		// stopped the node.
+		var queue *sparkplug.Queue
+		if cfg.MQTT.QueueMaxChanges > 0 {
+			queue, err = sparkplug.OpenQueue(filepath.Join(resolvedPath, "outbox.db"), cfg.MQTT.QueueMaxChanges, logger)
+			if err != nil {
+				return fmt.Errorf("server: open mqtt queue: %w", err)
+			}
+			defer queue.Close()
+		}
 		nodeFactory := d.SparkplugNodeFactory
 		if nodeFactory == nil {
-			nodeFactory = defaultSparkplugNodeFactory
+			nodeFactory = func(c *config.Config) server.SparkplugNode { return defaultSparkplugNodeFactory(c, queue) }
 		}
 		spNode = nodeFactory(&liveCfg)
 		logger.Info("sparkplug edge node created",
@@ -482,8 +492,9 @@ func runtimeChecks(cfg *config.Config, spNode server.SparkplugNode, opcuaSrv ser
 	return checks
 }
 
-// defaultSparkplugNodeFactory is the production SparkplugNodeFactory.
-func defaultSparkplugNodeFactory(cfg *config.Config) server.SparkplugNode {
+// defaultSparkplugNodeFactory is the production SparkplugNodeFactory. A nil
+// queue drops the changes of a broker outage.
+func defaultSparkplugNodeFactory(cfg *config.Config, queue *sparkplug.Queue) server.SparkplugNode {
 	keepAlive := 30 * time.Second
 	if cfg.MQTT.KeepAlive != "" {
 		if d, err := time.ParseDuration(cfg.MQTT.KeepAlive); err == nil && d > 0 {
@@ -499,6 +510,7 @@ func defaultSparkplugNodeFactory(cfg *config.Config) server.SparkplugNode {
 		Client:  mqttClient,
 		Devices: sparkplug.DevicesFromConfig(cfg.PLCs),
 		Log:     slog.Default(),
+		Queue:   queue,
 		// #60: DDATA only on change, per tag deadband; reset on every birth.
 		ChangeOnValue:          cfg.ChangeOnValue.Sparkplug,
 		ChangeOnValueHeartbeat: config.HeartbeatInterval(cfg.ChangeOnValue.SparkplugHeartbeat), // #122

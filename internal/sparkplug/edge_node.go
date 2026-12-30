@@ -61,6 +61,10 @@ type EdgeNodeConfig struct {
 	// ChangeOnValueHeartbeat > 0 re-publishes an unchanged value when no DDATA
 	// carried that tag within the interval (#122). Ignored without ChangeOnValue.
 	ChangeOnValueHeartbeat time.Duration
+	// Queue, when set, keeps the changes made while the broker is unreachable
+	// and they are published as historical after the next births (#192). The
+	// caller closes it after Stop.
+	Queue *Queue
 }
 
 // EdgeNode orchestrates the Sparkplug B lifecycle.
@@ -94,11 +98,38 @@ type EdgeNode struct {
 	nextBdSeq uint64 // for the next connection; used only by establish
 
 	cov         *cov.Filter // nil when change-on-value is disabled
-	updates     chan TagUpdate
+	updates     chan update
 	devicesCh   chan struct{} // signaled when a PLC connects or disconnects
 	done        chan struct{}
 	reconnectCh chan struct{} // signaled by onConnectionLost; reconnect goroutine listens
 	wg          sync.WaitGroup
+
+	// Store and forward; queue is nil when disabled.
+	queue      *Queue
+	offlineCov *cov.Filter   // picks the changes to queue during an outage
+	wake       chan struct{} // signaled when there may be queued changes to send
+	epoch      atomic.Uint64 // number of the MQTT connection
+	ctx        context.Context
+	cancel     context.CancelFunc // ends a confirmation in flight
+	// The following are guarded by pubMu.
+	unconfirmed    []change // published, waiting for an answer of the broker
+	maxUnconfirmed int
+	removed        uint64   // entries ever removed from the front of unconfirmed
+	lastRow        uint64   // position of the newest unconfirmed queue row
+	sentEpoch      uint64   // connection unconfirmed was published on
+	page           []change // queued changes of pageDevice still to publish
+	pageDevice     string
+	backlog        bool // the queue may have changes to send
+	stalled        bool // something failed: wait for the next tick
+	confirming     bool
+	confirmAgain   bool
+	settling       bool // confirmed rows are being deleted
+}
+
+// update is a tag update on its way to the publisher.
+type update struct {
+	TagUpdate
+	offline bool // captured while the node was not online: goes to the queue
 }
 
 // bornDevice is a device with a DBIRTH and no DDEATH since.
@@ -133,11 +164,18 @@ func NewEdgeNode(cfg EdgeNodeConfig) *EdgeNode {
 		devices:      cfg.Devices,
 		log:          log,
 		retryOptions: opts,
-		updates:      make(chan TagUpdate, 256),
+		updates:      make(chan update, 4096),
 		devicesCh:    make(chan struct{}, 1),
 		born:         make(map[string]bornDevice),
 		sessions:     make(map[string]uint64),
 		values:       make(map[string]map[string]TagUpdate),
+		queue:        cfg.Queue,
+		wake:         make(chan struct{}, 1),
+
+		maxUnconfirmed: maxUnconfirmed,
+	}
+	if cfg.Queue != nil {
+		e.offlineCov = cov.NewHeartbeatFilter(0)
 	}
 	if cfg.OnCommand != nil {
 		h := cfg.OnCommand
@@ -194,6 +232,7 @@ func (e *EdgeNode) Start(ctx context.Context) error {
 
 	e.done = make(chan struct{})
 	e.reconnectCh = make(chan struct{}, 1)
+	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.client.SetConnectionLost(e.onConnectionLost)
 
 	if err := e.establish(ctx, false); err != nil {
@@ -218,15 +257,19 @@ func (e *EdgeNode) Start(ctx context.Context) error {
 
 // Stop waits for the publisher and reconnect goroutines to exit, then
 // publishes DDEATHs → NDEATH → MQTT Disconnect in that order (R69-5). The
-// goroutines go first so that no birth or DDATA can follow the NDEATH.
+// goroutines go first so that no birth or DDATA can follow the NDEATH. With a
+// queue, what the broker may not have is stored.
 func (e *EdgeNode) Stop() error {
 	if e.done != nil {
+		e.cancel()
 		close(e.done)
 		e.wg.Wait()
 		e.done = nil
 	}
 
 	e.pubMu.Lock()
+	e.saveUpdates()
+	acked := false
 	if e.client.IsConnected() {
 		for _, dev := range e.devices {
 			e.publishDDEATH(dev.DeviceID)
@@ -238,6 +281,15 @@ func (e *EdgeNode) Stop() error {
 		}
 		if err != nil {
 			e.log.Warn("sparkplug: NDEATH error", slog.String("err", err.Error()))
+		}
+		acked = err == nil
+	}
+	if e.queue != nil {
+		e.checkConnection()
+		if acked {
+			e.confirmAll()
+		} else {
+			e.requeue()
 		}
 	}
 	e.sm.Transition(EventDisconnect)
@@ -252,10 +304,12 @@ func (e *EdgeNode) Stop() error {
 // Removed devices get a DDEATH. New and changed ones are born when the PLC
 // manager, reloaded after this node, reports their connection.
 func (e *EdgeNode) Reload(cfg *config.Config) {
+	devices := DevicesFromConfig(cfg.PLCs)
+	e.discardRemoved(devices) // before pubMu: deleting must not delay live values
 	e.pubMu.Lock()
 	defer e.pubMu.Unlock()
 	old := e.devices
-	e.devices = DevicesFromConfig(cfg.PLCs)
+	e.devices = devices
 	if e.sm.State() != Online {
 		return
 	}
@@ -341,6 +395,8 @@ func (e *EdgeNode) publishDBIRTH(ctx context.Context, dev DeviceConfig, session 
 		tags[tag.Name] = tag
 	}
 	e.born[dev.DeviceID] = bornDevice{session: session, tags: tags}
+	e.backlog = true
+	e.signalWake()
 	// Consumers that ignore births still need every value as DDATA (#60). This
 	// also forgets updates recorded as sent but dropped for lack of a birth.
 	for _, tag := range dev.Tags {
@@ -364,12 +420,15 @@ func (e *EdgeNode) publishDDEATH(deviceID string) {
 	}
 }
 
-// HandleTagUpdate sends a tag update to the publisher goroutine.
-// The value is always kept for the next DBIRTH, but if the edge node is not
-// ONLINE or the channel is full no DDATA is sent.
+// HandleTagUpdate sends a tag update to the publisher goroutine. It never
+// touches the disk or pubMu, so a PLC scan cannot be delayed.
+// The value is always kept for the next DBIRTH. While the edge node is not
+// ONLINE no DDATA is sent: with a queue the changes are stored and published
+// later, without one they are dropped. So is an update that finds the channel full.
 // With ChangeOnValue enabled, updates that do not differ from the last value
 // sent for the tag (beyond its deadband) are suppressed; a dropped update does
-// not count as sent, so it is retried on the next scan.
+// not count as sent, so it is retried on the next scan. A queue only takes
+// changes, even with ChangeOnValue disabled.
 func (e *EdgeNode) HandleTagUpdate(u TagUpdate) {
 	e.plcMu.Lock()
 	if e.values[u.PLCName] == nil {
@@ -378,18 +437,30 @@ func (e *EdgeNode) HandleTagUpdate(u TagUpdate) {
 	e.values[u.PLCName][u.Tag] = u
 	e.plcMu.Unlock()
 
-	if e.sm.State() != Online {
-		return
-	}
 	sample := cov.Sample{Key: covKey(u.PLCName, u.Tag), Value: u.Value, Quality: u.Quality, Deadband: u.Deadband}
-	e.cov.Offer(sample, func() bool {
-		if e.sm.State() != Online {
+	filter, offline := e.cov, false
+	if e.sm.State() != Online {
+		if e.queue == nil {
+			return
+		}
+		filter, offline = e.offlineCov, true
+		if e.cov == nil {
+			sample.Deadband = cov.Deadband{}
+		}
+	}
+	filter.Offer(sample, func() bool {
+		if e.queue == nil && e.sm.State() != Online {
 			return false // went offline meanwhile: not sent
 		}
 		select {
-		case e.updates <- u:
-			return true
+		case e.updates <- update{u, offline}:
+			// Recorded after the node went online, it could hide a change of
+			// the next outage.
+			return !offline || e.sm.State() != Online
 		default:
+			if offline {
+				e.queue.discard(1)
+			}
 			e.log.Warn("sparkplug: tag update channel full, dropping", slog.String("tag", u.Tag))
 			return false
 		}
@@ -418,6 +489,10 @@ func (e *EdgeNode) establish(ctx context.Context, resubscribe bool) error {
 
 	e.pubMu.Lock()
 	defer e.pubMu.Unlock()
+	// Before the births: what an earlier connection did not confirm is queued.
+	e.requeue()
+	e.sentEpoch = e.epoch.Load()
+	e.discardRemoved(e.devices)
 	if err := e.publishBirths(ctx); err != nil {
 		e.sm.Transition(EventConnectFail)
 		return err
@@ -434,6 +509,8 @@ func (e *EdgeNode) connect(ctx context.Context) error {
 		return fmt.Errorf("sparkplug: NDEATH encode: %w", err)
 	}
 	e.client.SetWill(nodeTopic(e.groupID, e.nodeID, "NDEATH"), will, 1, false)
+	// Before Connect, so that nothing sent on the new connection has the old number.
+	e.epoch.Add(1)
 	if err := e.client.Connect(ctx); err != nil {
 		return err
 	}
@@ -466,6 +543,7 @@ func (e *EdgeNode) publishBirths(ctx context.Context) error {
 	// recorded as sent while the node was still offline (and then dropped by
 	// publishLoop) is forgotten here.
 	e.cov.Reset()
+	e.offlineCov.Reset() // the next outage starts from nothing
 	return nil
 }
 
@@ -608,7 +686,14 @@ func (e *EdgeNode) handleDCMD(topic string, payload []byte) {
 }
 
 func (e *EdgeNode) publishLoop() {
+	var ticks <-chan time.Time // nil without a queue
+	if e.queue != nil {
+		ticker := time.NewTicker(confirmInterval)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	for {
+		// Live updates and PLC changes go before the queued ones.
 		select {
 		case <-e.done:
 			return
@@ -616,26 +701,61 @@ func (e *EdgeNode) publishLoop() {
 			e.syncDevices()
 		case u := <-e.updates:
 			e.publishUpdate(u)
+		case <-ticks:
+			e.tick()
+		default:
+			if e.sendBacklog() {
+				continue
+			}
+			select {
+			case <-e.done:
+				return
+			case <-e.devicesCh:
+				e.syncDevices()
+			case u := <-e.updates:
+				e.publishUpdate(u)
+			case <-ticks:
+				e.tick()
+			case <-e.wake:
+			}
 		}
 	}
 }
 
 // publishUpdate sends one DDATA. An update whose tag is not in a current DBIRTH
-// is dropped, as Sparkplug requires; its value goes in the next DBIRTH.
-func (e *EdgeNode) publishUpdate(u TagUpdate) {
+// is dropped, as Sparkplug requires; its value goes in the next DBIRTH. With a
+// queue, an update of an outage or one that cannot be published is stored.
+func (e *EdgeNode) publishUpdate(u update) {
 	e.pubMu.Lock()
 	defer e.pubMu.Unlock()
+	if e.queue != nil && (u.offline || e.sm.State() != Online) {
+		e.storeUpdates(u)
+		return
+	}
 	tag, ok := e.born[u.PLCName].tags[u.Tag]
 	if e.sm.State() != Online || !ok {
 		return
 	}
-	data, err := BuildDDATA(tag, u, e.seq.Next())
+	if e.queue != nil {
+		e.checkConnection()
+	}
+	data, err := BuildDDATA(tag, u.TagUpdate, e.seq.Next())
 	if err != nil {
 		e.log.Warn("sparkplug: DDATA encode error", slog.String("tag", u.Tag), slog.String("err", err.Error()))
 		return
 	}
 	if err := e.publish(context.Background(), deviceTopic(e.groupID, e.nodeID, u.PLCName, "DDATA"), 0, data); err != nil {
 		e.log.Warn("sparkplug: DDATA publish error", slog.String("tag", u.Tag), slog.String("err", err.Error()))
+		if e.queue != nil {
+			e.stalled = true
+			e.queueUpdates([]TagUpdate{u.TagUpdate})
+		}
+		return
+	}
+	if e.queue != nil {
+		if c, err := newChange(u.TagUpdate); err == nil {
+			e.track(c)
+		}
 	}
 }
 

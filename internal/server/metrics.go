@@ -58,6 +58,14 @@ func (s *Server) metricsText() string {
 		header("lgb_mqtt_connected", "gauge", "Whether the MQTT broker is connected.")
 		fmt.Fprintf(&b, "lgb_mqtt_connected %v\n", boolValue(node.Connected()))
 	}
+	if node, ok := s.spNode.(interface{ QueueStats() (int, uint64, bool) }); ok {
+		if size, discarded, ok := node.QueueStats(); ok {
+			header("lgb_mqtt_queue_size", "gauge", "Tag changes waiting in the store-and-forward queue.")
+			fmt.Fprintf(&b, "lgb_mqtt_queue_size %d\n", size)
+			header("lgb_mqtt_queue_discarded_total", "counter", "Queued tag changes discarded: queue full, tag or PLC removed, or not stored.")
+			fmt.Fprintf(&b, "lgb_mqtt_queue_discarded_total %d\n", discarded)
+		}
+	}
 	provider, ok := s.plcMgr.(plcDiagnosticsProvider)
 	if !ok {
 		return b.String()

@@ -29,7 +29,7 @@ not exist is left out. A configuration file that cannot be read fails the backup
 
 - Secrets given by environment variable (`LGB_...`), for example those in the Compose `.env` file.
 - TLS certificates and keys, and the file named by `mqtt.passwordFile`.
-- The Sparkplug store-and-forward queue (`outbox.db`).
+- The [Sparkplug store-and-forward queue](sparkplug-outages.md) (`outbox.db`).
 
 Keep the repository URL and password outside the backup: without them, no snapshot can be read.
 

@@ -21,6 +21,7 @@ Connecting Rockwell PLCs to modern IIoT systems usually requires expensive comme
 - Audit trail for all PLC writes and admin actions
 - Local historian with per-tag, per-PLC and global retention ([docs](docs/historian-retention.md))
 - Per-consumer change-on-value with optional per-tag deadband ([docs](docs/change-on-value.md))
+- Store and forward of Sparkplug data during a broker outage ([docs](docs/sparkplug-outages.md))
 - Built-in backup system with rotation, schedules, and remote repositories (restic) and restore from the UI ([runbook](docs/backup-restore.md))
 - Multi-platform: Docker first, native binaries for Linux / Windows / macOS / ARM (Raspberry Pi)
 
@@ -235,7 +236,7 @@ make the gateway unready, because it recovers without a restart; watch those in
 `/metrics`. A database busy with a backup counts as ready.
 
 `/metrics` serves Prometheus metrics: PLC connections, scans, reads, writes and
-errors, and the MQTT connection. It stays closed until you set
+errors, the MQTT connection and its outage queue. It stays closed until you set
 `LGB_SERVER_METRICSTOKEN` (at least 16 characters); the scraper sends the same
 value:
 
@@ -269,6 +270,7 @@ mqtt:
   tlsCertFile: "/etc/lgb/mqtt-client.pem"    # optional client certificate,
   tlsKeyFile: "/etc/lgb/mqtt-client.key"     #   set both or neither
   tlsInsecureSkipVerify: false               # testing only
+  queueMaxChanges: 1000000                   # changes kept while the broker is down; 0 = none
 ```
 
 TLS settings require a TLS scheme (`mqtts://`, `ssl://`, `tls://`, `tcps://`,

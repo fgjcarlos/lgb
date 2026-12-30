@@ -46,7 +46,7 @@ and you can inspect the result before it goes into service.
 
 Configure `backup.repos` with a repository URL and password stored in protected configuration. Set `backup.interval` for scheduled backups. The Compose example does not configure a backup destination; mount a protected, site-specific copy of its LGB configuration and provision any storage/credentials required by your backend before relying on backups.
 
-Use the **Backup** UI to trigger a snapshot on a running gateway: click **Trigger backup**, then confirm with **Start backup**. It runs the same steps as the schedule, never at the same time as a scheduled run, and is audited as `backup.trigger`. Use `lgb backup run --config /path/to/lgb.yaml` from an instance with access to the configured data directory and restic. Run it as the user of the gateway, and not at the same time as a scheduled or UI run: they share `backup-tmp`. On a running gateway with a large historian, prefer the UI: the command reads the historian through a second connection, which delays the gateway's writes. Confirm the command succeeds and the repository contains a fresh snapshot. Run `lgb backup check --config /path/to/lgb.yaml` to check all configured repositories. For direct restic commands, keep the repository password in a protected file (mode `0600`) and use `RESTIC_PASSWORD_FILE`; do not export or print the password:
+Use the **Backup** UI to trigger a snapshot on a running gateway: click **Trigger backup**, then confirm with **Start backup**. It runs the same steps as the schedule, never at the same time as a scheduled run, and is audited as `backup.trigger`. Use `lgb backup run --config /path/to/lgb.yaml` from an instance with access to the configured data directory and restic. Run it as the user of the gateway. Two backups never run at once: the second one fails and says so. On a running gateway with a large historian, prefer the UI: the command reads the historian through a second connection, which delays the gateway's writes. Confirm the command succeeds and the repository contains a fresh snapshot. Run `lgb backup check --config /path/to/lgb.yaml` to check all configured repositories. For direct restic commands, keep the repository password in a protected file (mode `0600`) and use `RESTIC_PASSWORD_FILE`; do not export or print the password:
 
 ```bash
 RESTIC_PASSWORD_FILE=/secure/path/restic-password restic -r '<repository URL>' snapshots
@@ -154,6 +154,15 @@ cp -p "$RESTORED"/lgb-snapshot.db "$DATA"/lgb.db
 ```
 
 Then set owner and mode of `lgb.db` as above and start the gateway.
+
+To undo it, do not use [Roll back](#roll-back), which moves every file. Stop the gateway, then:
+
+```bash
+cd "$DATA"
+mkdir -m 700 failed-restore
+for f in lgb.db*; do if [ -e "$f" ]; then mv "$f" failed-restore/; fi; done
+mv pre-restore/lgb.db* .
+```
 
 ## Restore on another host
 

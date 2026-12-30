@@ -118,17 +118,19 @@ type EdgeNode struct {
 	// The following are guarded by pubMu.
 	unconfirmed    []change // published, waiting for an answer of the broker
 	maxUnconfirmed int
-	removed        uint64   // entries ever removed from the front of unconfirmed
-	lastRow        uint64   // position of the newest unconfirmed queue row
-	sentEpoch      uint64   // connection unconfirmed was published on
-	page           []change // queued changes of pageDevice still to publish
+	lastForgotten  time.Time // last warning about that bound
+	removed        uint64    // entries ever removed from the front of unconfirmed
+	lastRow        uint64    // position of the newest unconfirmed queue row
+	sentEpoch      uint64    // connection unconfirmed was published on
+	page           []change  // queued changes of pageDevice still to publish
 	pageDevice     string
 	backlog        bool      // the queue may have changes to send
 	historyFrom    time.Time // when the queued changes may be sent
 	stalled        bool      // something failed: wait for the next tick
 	confirming     bool
 	confirmAgain   bool
-	settling       bool // confirmed rows are being deleted
+	settling       bool    // confirmed rows are being deleted
+	undeleted      []int64 // confirmed rows whose deletion failed
 }
 
 // update is a tag update on its way to the publisher.

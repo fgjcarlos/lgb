@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/fgjcarlos/lgb/internal/config"
 	"github.com/fgjcarlos/lgb/internal/historian"
 	"github.com/fgjcarlos/lgb/internal/plcstore"
+	"github.com/fgjcarlos/lgb/internal/sqlutil"
 )
 
 // Characters that break a naive SQLite DSN or URI.
@@ -329,6 +331,18 @@ func TestServerCmd_ScheduledBackupHoldsFullState(t *testing.T) {
 					break
 				}
 			}
+			// Every cycle releases the lock.
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+				unlock, err := sqlutil.Lock(ctx, filepath.Join(dataDir, "backup.lock"))
+				if err == nil {
+					unlock()
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Errorf("backup lock never released: %v", err)
+					break
+				}
+			}
 			cancel()
 			must(t, <-errCh)
 
@@ -399,5 +413,45 @@ func TestStores_WriteWaitsForSnapshot(t *testing.T) {
 			}
 			must(t, <-released)
 		})
+	}
+}
+
+// Two processes sharing backup-tmp would store an incomplete snapshot.
+func TestBackupRun_FailsWhileAnotherRuns(t *testing.T) {
+	installCopyingRestic(t)
+	base := t.TempDir()
+	dataDir, repo, cfgPath := filepath.Join(base, "data"), filepath.Join(base, "repo"), filepath.Join(base, "lgb.yaml")
+	writeBackupConfig(t, cfgPath, dataDir, repo, 90)
+	must(t, os.MkdirAll(dataDir, 0o700))
+	unlock, err := sqlutil.Lock(context.Background(), filepath.Join(dataDir, "backup.lock"))
+	must(t, err)
+	if err := runBackupCLI(t, cfgPath); err == nil || !strings.Contains(err.Error(), "is another backup running?") {
+		t.Errorf("error = %v; want the lock to be named", err)
+	}
+	unlock()
+	must(t, runBackupCLI(t, cfgPath))
+	must(t, runBackupCLI(t, cfgPath)) // the lock was released
+}
+
+// restic stores a link as a link: a linked backup-tmp would back up nothing.
+func TestBackupRun_ReplacesLinkedSnapshotDir(t *testing.T) {
+	installCopyingRestic(t)
+	base := t.TempDir()
+	dataDir, repo, cfgPath := filepath.Join(base, "data"), filepath.Join(base, "repo"), filepath.Join(base, "lgb.yaml")
+	writeBackupConfig(t, cfgPath, dataDir, repo, 90)
+	other := filepath.Join(base, "other disk")
+	must(t, os.MkdirAll(dataDir, 0o700))
+	must(t, os.MkdirAll(other, 0o700))
+	must(t, os.Symlink(other, filepath.Join(dataDir, "backup-tmp")))
+	must(t, os.WriteFile(filepath.Join(other, "lgb-snapshot.db"), nil, 0o600))
+	must(t, runBackupCLI(t, cfgPath))
+	if info, err := os.Lstat(filepath.Join(dataDir, "backup-tmp")); err != nil || !info.IsDir() {
+		t.Errorf("backup-tmp is not a directory (%v)", err)
+	}
+	if got, want := snapshotFiles(t, repo, dataDir), []string{"lgb.yaml"}; !slices.Equal(got, want) {
+		t.Errorf("snapshot holds %v, want %v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(other, "lgb-snapshot.db")); err != nil {
+		t.Errorf("the linked directory was changed: %v", err)
 	}
 }

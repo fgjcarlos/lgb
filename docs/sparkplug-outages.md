@@ -85,7 +85,7 @@ queue.
 | Metric | Meaning |
 |--------|---------|
 | `lgb_mqtt_queue_size` | Changes waiting in the queue. |
-| `lgb_mqtt_queue_discarded_total` | Changes discarded since the start: queue full, PLC or tag removed, or not stored (disk error, or more updates than the queue could take in). |
+| `lgb_mqtt_queue_discarded_total` | Changes discarded since the start: queue full, PLC or tag removed, or not stored (disk error, more updates than the queue could take in, or more than 100000 values without an answer of the broker, some of which may have arrived). |
 
 Both are absent when the queue is off.
 

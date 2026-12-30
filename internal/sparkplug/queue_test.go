@@ -2,6 +2,7 @@ package sparkplug_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -719,4 +720,86 @@ func TestStoreForward_UnconfirmedBounded(t *testing.T) {
 	c.probe.Store(nil)
 	restoreBroker(t, c, en)
 	waitData(t, c, n, "plc-a/A=3*", "plc-a/A=4*", "plc-a/A=5*")
+	if got := discarded(en); got != 2 {
+		t.Errorf("discarded = %d; want 2", got)
+	}
+}
+
+// History keeps the datatype the DBIRTH announced.
+func TestStoreForward_HistoryKeepsDatatype(t *testing.T) {
+	t.Parallel()
+	values := map[string]any{
+		"Boolean": true, "Int8": int8(-8), "Int16": int16(-16), "Int32": int32(-32), "Int64": int64(-64),
+		"UInt8": uint8(8), "UInt16": uint16(16), "UInt32": uint32(32), "UInt64": uint64(64),
+		"Float": float32(1.5), "Double": 2.5, "String": "text",
+	}
+	var tags []sparkplug.TagDef
+	for typ := range values {
+		tags = append(tags, sparkplug.TagDef{Name: typ, SparkplugType: typ})
+	}
+	c := &queueClient{}
+	en := startQueueNode(t, c, sparkplug.EdgeNodeConfig{Queue: newQueue(t),
+		Devices: []sparkplug.DeviceConfig{{DeviceID: "plc-a", Tags: tags}}})
+	announced := map[string]uint32{}
+	for _, p := range c.getPublished() {
+		if strings.Contains(p.Topic, "/DBIRTH/") {
+			for _, m := range decode(t, p.Payload).Metrics {
+				announced[m.GetName()] = m.GetDatatype()
+			}
+		}
+	}
+	loseBroker(t, c, en)
+	for typ, v := range values {
+		en.HandleTagUpdate(sparkplug.TagUpdate{PLCName: "plc-a", Tag: typ, Value: v, Timestamp: stamp(1)})
+	}
+	waitQueued(t, en, len(values))
+	n := len(c.getPublished())
+	restoreBroker(t, c, en)
+	waitQueued(t, en, 0)
+	got := map[string]bool{}
+	for _, p := range c.getPublished()[n:] {
+		if !strings.Contains(p.Topic, "/DDATA/") {
+			continue
+		}
+		for _, m := range decode(t, p.Payload).Metrics {
+			got[m.GetName()] = true
+			if m.GetDatatype() != announced[m.GetName()] {
+				t.Errorf("%s: datatype %d; DBIRTH announced %d", m.GetName(), m.GetDatatype(), announced[m.GetName()])
+			}
+			if v := sparkplug.DecodeMetricValue(m); fmt.Sprint(v) != fmt.Sprint(values[m.GetName()]) {
+				t.Errorf("%s = %v; want %v", m.GetName(), v, values[m.GetName()])
+			}
+		}
+	}
+	if len(got) != len(values) {
+		t.Errorf("history of %d tags; want %d", len(got), len(values))
+	}
+}
+
+// Confirmed rows that cannot be deleted (a full disk) are not published again.
+func TestStoreForward_FailedDeleteIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "outbox.db")
+	c := &queueClient{}
+	en := startQueueNode(t, c, sparkplug.EdgeNodeConfig{Queue: openQueue(t, path, 100, nil)})
+	loseBroker(t, c, en)
+	change(en, "plc-a", "A", 1, 1)
+	waitQueued(t, en, 1)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	n := len(c.getPublished())
+	restoreBroker(t, c, en)
+	waitData(t, c, n, "plc-a/A=1*")
+	time.Sleep(2500 * time.Millisecond) // two ticks
+	waitData(t, c, n, "plc-a/A=1*")
+	if _, err := db.Exec(`DROP TRIGGER fail`); err != nil {
+		t.Fatal(err)
+	}
+	waitQueued(t, en, 0)
 }

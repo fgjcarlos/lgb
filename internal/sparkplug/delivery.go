@@ -121,6 +121,14 @@ func (e *EdgeNode) track(changes ...change) {
 	// shortcut: a broker that answers nothing for this many changes makes the
 	// oldest be forgotten; store them on disk if that happens in practice.
 	if over := len(e.unconfirmed) - e.maxUnconfirmed; over > 0 {
+		live := over - len(rowIDs(e.unconfirmed[:over])) // the others are in their rows
+		if live > 0 {
+			e.queue.discard(live)
+			if now := time.Now(); now.Sub(e.lastForgotten) >= fullLogInterval {
+				e.lastForgotten = now
+				e.log.Warn("sparkplug: the broker does not answer, forgetting the oldest unconfirmed changes", slog.Int("limit", e.maxUnconfirmed))
+			}
+		}
 		e.unconfirmed = e.unconfirmed[over:]
 		e.removed += uint64(over)
 	}
@@ -155,7 +163,7 @@ func (e *EdgeNode) requeue() {
 // confirmAll settles the queue after a clean disconnect: an acknowledged NDEATH
 // proves the broker has everything published before it. The caller holds pubMu.
 func (e *EdgeNode) confirmAll() {
-	ids := rowIDs(e.unconfirmed)
+	ids := append(rowIDs(e.unconfirmed), e.undeleted...)
 	e.removed += uint64(len(e.unconfirmed))
 	e.unconfirmed, e.page = nil, nil
 	if err := e.queue.remove(ids); err != nil {
@@ -196,7 +204,7 @@ func (e *EdgeNode) discardRemoved(devices []DeviceConfig) {
 // loadPage reads the oldest changes of one born device. The caller holds pubMu.
 func (e *EdgeNode) loadPage() bool {
 	// Rows stay until confirmed: reading now would send them twice.
-	if e.settling || e.lastRow > e.removed {
+	if e.settling || len(e.undeleted) > 0 || e.lastRow > e.removed {
 		return false
 	}
 	for _, dev := range e.devices {
@@ -308,7 +316,7 @@ func historicalMetric(tag TagDef, c change) (*pb.Payload_Metric, error) {
 // startConfirm asks the broker for a round trip that covers what was published
 // so far, one at a time. The caller holds pubMu.
 func (e *EdgeNode) startConfirm() {
-	if len(e.unconfirmed) == 0 || e.sm.State() != Online {
+	if len(e.unconfirmed)+len(e.undeleted) == 0 || e.sm.State() != Online {
 		return
 	}
 	if e.confirming {
@@ -343,6 +351,7 @@ func (e *EdgeNode) confirm(upTo, epoch uint64) {
 		ids = rowIDs(e.unconfirmed[:n])
 		e.unconfirmed, e.removed = e.unconfirmed[n:], upTo
 	}
+	ids = append(ids, e.undeleted...)
 	e.settling = len(ids) > 0
 	e.pubMu.Unlock()
 
@@ -351,9 +360,10 @@ func (e *EdgeNode) confirm(upTo, epoch uint64) {
 
 	e.pubMu.Lock()
 	defer e.pubMu.Unlock()
-	e.confirming, e.settling = false, false
+	e.confirming, e.settling, e.undeleted = false, false, nil
 	switch {
 	case removeErr != nil:
+		e.undeleted = ids
 		e.queueError(removeErr)
 	case confirmed && e.confirmAgain:
 		e.startConfirm()

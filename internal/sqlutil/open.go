@@ -77,3 +77,26 @@ func VacuumFile(ctx context.Context, src, dst string) error {
 	defer func() { _ = db.Close() }()
 	return VacuumInto(ctx, db, dst)
 }
+
+// Lock takes an exclusive lock between processes on the file at path, creating
+// it, or fails at once if it is taken. It ends with unlock or with the process.
+func Lock(ctx context.Context, path string) (unlock func(), err error) {
+	uri, err := URI(path, "_txlock=exclusive")
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", uri)
+	if err != nil {
+		return nil, err
+	}
+	// Not ctx: its end would roll the transaction back and free the lock early.
+	tx, err := db.BeginTx(context.WithoutCancel(ctx), nil)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return func() {
+		_ = tx.Rollback()
+		_ = db.Close()
+	}, nil
+}

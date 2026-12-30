@@ -304,9 +304,19 @@ func runServerTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 		snapshotDir := filepath.Join(resolvedPath, "backup-tmp")
 		sched := backup.NewScheduler(bkpMgr, []string{snapshotDir}, interval)
 
+		unlock := func() {}
 		sched.PreBackup = func(ctx context.Context) error {
-			_, err := snapshotState(ctx, resolvedPath, d.ConfigPath, histStore)
+			release, err := lockBackup(ctx, resolvedPath)
+			if err != nil {
+				return err
+			}
+			unlock = release
+			_, err = snapshotState(ctx, resolvedPath, d.ConfigPath, histStore)
 			return err
+		}
+		sched.PostBackup = func() {
+			unlock()
+			unlock = func() {}
 		}
 
 		bkpSch = sched

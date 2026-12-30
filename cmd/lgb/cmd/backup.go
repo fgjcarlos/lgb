@@ -39,7 +39,7 @@ func newBackupRunCmd(d *Deps) *cobra.Command {
 file to every configured repository.
 
 The repository then holds password hashes and any secrets written in the
-configuration file. Run it as the user of the gateway, and not while a
+configuration file. Run it as the user of the gateway. It fails while a
 scheduled or UI backup is running.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runBackupTo(cmd.Context(), d, cmd.OutOrStdout(), cmd.ErrOrStderr())
@@ -78,6 +78,11 @@ func runBackupTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("backup: resolve datadir: %w", err)
 	}
+	unlock, err := lockBackup(ctx, resolvedPath)
+	if err != nil {
+		return fmt.Errorf("backup: %w", err)
+	}
+	defer unlock()
 	fmt.Fprintln(stdout, "creating snapshot...")
 	snapshotDir, err := snapshotState(ctx, resolvedPath, d.ConfigPath, nil)
 	if err != nil {
@@ -97,6 +102,17 @@ func runBackupTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// lockBackup keeps the gateway and `lgb backup run` from using backup-tmp at the
+// same time. Hold it until restic has read the snapshot.
+func lockBackup(ctx context.Context, dataDir string) (unlock func(), err error) {
+	path := filepath.Join(dataDir, "backup.lock")
+	unlock, err = sqlutil.Lock(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("lock %s, is another backup running?: %w", path, err)
+	}
+	return unlock, nil
+}
+
 // snapshotState rebuilds <dataDir>/backup-tmp with a consistent copy of the
 // gateway state, under the live names so that a restore is a copy, and returns
 // that directory. The UI, the schedule and `lgb backup run` all go through it.
@@ -108,11 +124,25 @@ func snapshotState(ctx context.Context, dataDir, configPath string, hist *histor
 	}
 	// From scratch: nothing of an earlier run reaches the repository.
 	dir := filepath.Join(dataDir, "backup-tmp")
-	if err := os.RemoveAll(dir); err != nil {
+	// restic does not follow links: it would store only the link.
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if err := os.Remove(dir); err != nil {
+			return "", fmt.Errorf("snapshot: %w", err)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("snapshot: %w", err)
 	}
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	_ = os.Chmod(dir, 0o700) // earlier versions used 0755; a mount may refuse
+	old, err := os.ReadDir(dir)
+	if err != nil {
 		return "", fmt.Errorf("snapshot: %w", err)
+	}
+	// Only the content: the directory may be a mount point.
+	for _, entry := range old {
+		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+			return "", fmt.Errorf("snapshot: %w", err)
+		}
 	}
 	for _, name := range []string{"lgb.db", "plcs.db", "acl.db", "users.db"} {
 		dst := filepath.Join(dir, name)

@@ -29,6 +29,8 @@ mqtt:
 or `LGB_MQTT_QUEUEMAXCHANGES`. When the queue is full, the oldest changes are
 discarded, with a warning in the log. Without a queue (`0`), the changes of an
 outage are dropped and only the current values are sent after the reconnection.
+Changes already in the file stay there and are sent if the queue is turned on
+again; to avoid it, delete `outbox.db` with the gateway stopped.
 
 A queued change takes about **107 bytes** on disk (measured with 100000 changes
 of `Float` tags with 19-character names; longer names take more), so the default
@@ -49,12 +51,18 @@ Sparkplug host records them as history and does not take them as current values.
 LGB has not been tested with Ignition yet
 ([#193](https://github.com/fgjcarlos/lgb/issues/193)).
 
+- They are sent from 30 seconds after the connection. Live values do not wait.
+  After a broker restart this gives the hosts time to reconnect: the broker keeps
+  nothing for a client that is not connected, and LGB cannot know whether a host
+  is listening. **A host that comes back later misses the history**; the values
+  are still in the local historian when it is enabled.
 - One message carries one device and each tag at most once.
 - The queued changes of a device are sent from oldest to newest. Live messages
   go between them.
 - Changes of a PLC that is not connected wait for its DBIRTH.
 - Changes of a PLC or tag that is no longer configured are discarded. Renaming a
   PLC or a tag counts as removing it.
+- Changes queued before the type of a tag was edited keep the old type.
 
 ## Duplicates
 

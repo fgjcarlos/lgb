@@ -511,6 +511,8 @@ func defaultSparkplugNodeFactory(cfg *config.Config, queue *sparkplug.Queue) ser
 		Devices: sparkplug.DevicesFromConfig(cfg.PLCs),
 		Log:     slog.Default(),
 		Queue:   queue,
+		// Time for the hosts to be back after a broker restart.
+		HistoryDelay: 30 * time.Second,
 		// #60: DDATA only on change, per tag deadband; reset on every birth.
 		ChangeOnValue:          cfg.ChangeOnValue.Sparkplug,
 		ChangeOnValueHeartbeat: config.HeartbeatInterval(cfg.ChangeOnValue.SparkplugHeartbeat), // #122

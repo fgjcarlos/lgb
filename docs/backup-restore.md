@@ -92,6 +92,7 @@ RESTORED=/var/lib/lgb-restore/var/lib/lgb/backup-tmp # <destination>/<old dataDi
    (`-wal`, `-shm`, `-journal`, `outbox.db*`): they must not be applied to the restored files.
 
    ```bash
+   mkdir -p -m 700 "$DATA"
    mkdir -m 700 "$DATA/pre-restore"
    cd "$DATA"
    for f in lgb.db* plcs.db* acl.db* users.db* events.jsonl events-*.jsonl outbox.db*; do
@@ -113,7 +114,7 @@ RESTORED=/var/lib/lgb-restore/var/lib/lgb/backup-tmp # <destination>/<old dataDi
    (or the daemon's mapped IDs), on the files in the host `LGB_DATA_DIR`.
 
    ```bash
-   chown lgb:lgb "$DATA"/*.db "$DATA"/events*.jsonl "$CONFIG"
+   chown lgb:lgb "$DATA" "$DATA"/*.db "$DATA"/events*.jsonl "$CONFIG"
    chmod 600 "$DATA"/*.db "$DATA"/events*.jsonl
    ```
 
@@ -145,6 +146,7 @@ Earlier versions backed up only the historian, as `backup-tmp/lgb-snapshot.db`. 
 only the historian: keep the other files of the host. Stop the gateway, then:
 
 ```bash
+mkdir -p -m 700 "$DATA"
 mkdir -m 700 "$DATA/pre-restore"
 cd "$DATA"
 for f in lgb.db*; do if [ -e "$f" ]; then mv "$f" pre-restore/; fi; done

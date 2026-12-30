@@ -226,8 +226,8 @@ func (e *EdgeNode) sendBacklog() bool {
 	}
 	e.pubMu.Lock()
 	defer e.pubMu.Unlock()
-	if !e.backlog || e.stalled || e.sm.State() != Online {
-		return false
+	if !e.backlog || e.stalled || e.sm.State() != Online || time.Now().Before(e.historyFrom) {
+		return false // a tick asks again
 	}
 	e.checkConnection()
 	if len(e.page) == 0 && !e.loadPage() {

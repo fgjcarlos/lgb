@@ -475,6 +475,51 @@ func TestStoreForward_UnconfirmedStoredWithoutNewChange(t *testing.T) {
 	waitQueued(t, en, 1)
 }
 
+// The host may reconnect to a restarted broker later than the node does.
+func TestStoreForward_HistoryWaitsForHosts(t *testing.T) {
+	t.Parallel()
+	const delay = 1500 * time.Millisecond
+	c := &queueClient{}
+	en := startQueueNode(t, c, sparkplug.EdgeNodeConfig{Queue: newQueue(t), HistoryDelay: delay})
+	loseBroker(t, c, en)
+	change(en, "plc-a", "A", 1, 1)
+	waitQueued(t, en, 1)
+	n, from := len(c.getPublished()), time.Now()
+	restoreBroker(t, c, en)
+	change(en, "plc-a", "A", 2, 2)
+	waitData(t, c, n, "plc-a/A=2")
+	if waited := time.Since(from); waited > delay/2 {
+		t.Errorf("live value after %v", waited)
+	}
+	waitData(t, c, n, "plc-a/A=2", "plc-a/A=1*")
+	if waited := time.Since(from); waited < delay {
+		t.Errorf("history after %v; want at least %v", waited, delay)
+	}
+}
+
+// A limit lowered between restarts is applied on open and reported.
+func TestOpenQueue_LoweredLimitDiscardsAndReports(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "outbox.db")
+	q := openQueue(t, path, 100, nil)
+	c := &queueClient{}
+	en := startQueueNode(t, c, sparkplug.EdgeNodeConfig{Queue: q})
+	loseBroker(t, c, en)
+	for i := range 10 {
+		change(en, "plc-a", "A", float32(i), i)
+	}
+	waitQueued(t, en, 10)
+	if err := en.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if size, discarded := openQueue(t, path, 3, nil).Stats(); size != 3 || discarded != 7 {
+		t.Errorf("size = %d, discarded = %d; want 3 and 7", size, discarded)
+	}
+}
+
 func TestStoreForward_ConfirmedNotSentAgain(t *testing.T) {
 	t.Parallel()
 	c := &queueClient{}

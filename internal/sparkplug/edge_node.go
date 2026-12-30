@@ -65,6 +65,9 @@ type EdgeNodeConfig struct {
 	// and they are published as historical after the next births (#192). The
 	// caller closes it after Stop.
 	Queue *Queue
+	// HistoryDelay is how long the queued changes wait after each connection. A
+	// broker keeps nothing for a host that is still reconnecting to it.
+	HistoryDelay time.Duration
 }
 
 // EdgeNode orchestrates the Sparkplug B lifecycle.
@@ -105,12 +108,13 @@ type EdgeNode struct {
 	wg          sync.WaitGroup
 
 	// Store and forward; queue is nil when disabled.
-	queue      *Queue
-	offlineCov *cov.Filter   // picks the changes to queue during an outage
-	wake       chan struct{} // signaled when there may be queued changes to send
-	epoch      atomic.Uint64 // number of the MQTT connection
-	ctx        context.Context
-	cancel     context.CancelFunc // ends a confirmation in flight
+	queue        *Queue
+	historyDelay time.Duration
+	offlineCov   *cov.Filter   // picks the changes to queue during an outage
+	wake         chan struct{} // signaled when there may be queued changes to send
+	epoch        atomic.Uint64 // number of the MQTT connection
+	ctx          context.Context
+	cancel       context.CancelFunc // ends a confirmation in flight
 	// The following are guarded by pubMu.
 	unconfirmed    []change // published, waiting for an answer of the broker
 	maxUnconfirmed int
@@ -119,8 +123,9 @@ type EdgeNode struct {
 	sentEpoch      uint64   // connection unconfirmed was published on
 	page           []change // queued changes of pageDevice still to publish
 	pageDevice     string
-	backlog        bool // the queue may have changes to send
-	stalled        bool // something failed: wait for the next tick
+	backlog        bool      // the queue may have changes to send
+	historyFrom    time.Time // when the queued changes may be sent
+	stalled        bool      // something failed: wait for the next tick
 	confirming     bool
 	confirmAgain   bool
 	settling       bool // confirmed rows are being deleted
@@ -170,6 +175,7 @@ func NewEdgeNode(cfg EdgeNodeConfig) *EdgeNode {
 		sessions:     make(map[string]uint64),
 		values:       make(map[string]map[string]TagUpdate),
 		queue:        cfg.Queue,
+		historyDelay: cfg.HistoryDelay,
 		wake:         make(chan struct{}, 1),
 
 		maxUnconfirmed: maxUnconfirmed,
@@ -492,6 +498,7 @@ func (e *EdgeNode) establish(ctx context.Context, resubscribe bool) error {
 	// Before the births: what an earlier connection did not confirm is queued.
 	e.requeue()
 	e.sentEpoch = e.epoch.Load()
+	e.historyFrom = time.Now().Add(e.historyDelay)
 	e.discardRemoved(e.devices)
 	if err := e.publishBirths(ctx); err != nil {
 		e.sm.Transition(EventConnectFail)

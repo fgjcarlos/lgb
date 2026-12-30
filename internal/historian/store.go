@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fgjcarlos/lgb/internal/sqlutil"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -52,11 +54,10 @@ func Open(ctx context.Context, path string, options Options) (*Store, error) {
 			return nil, err
 		}
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sqlutil.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 	s := &Store{db: db, options: options}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
@@ -227,16 +228,9 @@ func unixNano(t time.Time) int64 {
 	return t.UnixNano()
 }
 
-func (s *Store) VacuumInto(ctx context.Context, dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "lgb-snapshot.db")
-	_ = os.Remove(path)
-	if _, err := s.db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO %s", sqlQuote(path))); err != nil {
-		return "", err
-	}
-	return path, nil
+// VacuumInto writes a consistent copy of the database to the new file path.
+func (s *Store) VacuumInto(ctx context.Context, path string) error {
+	return sqlutil.VacuumInto(ctx, s.db, path)
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -265,16 +259,4 @@ func stringify(v any) string {
 	default:
 		return fmt.Sprint(x)
 	}
-}
-
-func sqlQuote(path string) string {
-	out := "'"
-	for _, r := range path {
-		if r == '\'' {
-			out += "''"
-			continue
-		}
-		out += string(r)
-	}
-	return out + "'"
 }

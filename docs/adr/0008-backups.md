@@ -9,7 +9,7 @@ Use `restic` v0.18.0 as the backup engine, invoked as a subprocess by LGB via `o
 
 ## Context
 
-LGB must back up historian data (SQLite databases) and configuration files. The backup engine must support deduplication, encryption, and multiple backend targets (local filesystem, S3, SFTP). Implementing these capabilities from scratch in Go is not feasible for Phase 0.
+LGB must back up its whole state: the SQLite databases (historian, PLCs, write rules and users), the audit trail and the configuration file. The repository therefore holds password hashes and whatever is written in the configuration file. The backup engine must support deduplication, encryption, and multiple backend targets (local filesystem, S3, SFTP). Implementing these capabilities from scratch in Go is not feasible for Phase 0.
 
 ## Options Considered
 

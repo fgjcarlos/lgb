@@ -6,16 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 
 	_ "modernc.org/sqlite"
 
 	"github.com/fgjcarlos/lgb/internal/aclstore"
 	"github.com/fgjcarlos/lgb/internal/config"
 	"github.com/fgjcarlos/lgb/internal/datadir"
+	"github.com/fgjcarlos/lgb/internal/sqlutil"
 )
 
 // staleRulesCheck counts write ACL rules whose PLC or tag does not exist. The
@@ -74,13 +73,11 @@ func queryReadOnly(ctx context.Context, path, query string, row func(a, b string
 			err = fmt.Errorf("%s: %w", path, err)
 		}
 	}()
-	// A file: URI needs a leading slash (Windows drive letters) and escaping.
-	uriPath := filepath.ToSlash(path)
-	if !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
+	uri, err := sqlutil.URI(path, "mode=ro&_pragma=busy_timeout(1000)")
+	if err != nil {
+		return err
 	}
-	uri := url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro&_pragma=busy_timeout(1000)"}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := sql.Open("sqlite", uri)
 	if err != nil {
 		return err
 	}

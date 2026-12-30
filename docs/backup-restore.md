@@ -5,10 +5,36 @@ restoring a snapshot on the same host and on a different host.
 
 ## What a snapshot contains
 
-Before each backup, LGB writes a consistent copy of the historian database (`VACUUM INTO`) to
-`<dataDir>/backup-tmp/lgb-snapshot.db` and backs up that file. The live historian is `<dataDir>/lgb.db`.
+Before each backup, LGB rebuilds `<dataDir>/backup-tmp` and backs up that directory. The files have the
+same names as the live ones, so a restore is a copy.
 
-This is a **historian-only** backup: it contains the consistent SQLite historian snapshot, not the rest of the gateway state. User accounts (`users.db`), PLC configuration/store, YAML configuration, TLS material, and the `restic` repository password are **not** included. Back up those files and secrets separately using your approved protected backup process; do not assume restoring the historian restores users or configuration. Keep the repository URL and password separately: without them, no snapshot can be read.
+| File | Content |
+|------|---------|
+| `lgb.db` | Historian. Included also with `historian.retentionDays: 0`, if the file exists. |
+| `plcs.db` | PLCs and tags |
+| `acl.db` | Write rules |
+| `users.db` | Users and their password hashes |
+| `events.jsonl`, `events-*.jsonl` | Audit trail |
+| `lgb.yaml` | The configuration file given with `--config`, whatever its name is |
+
+The databases are consistent copies (`VACUUM INTO`); the gateway can keep running. A database that does
+not exist is left out. A configuration file that cannot be read fails the backup.
+
+> **The repository holds password hashes and secrets.** It contains the password hashes of all users and
+> every secret written in the configuration file, such as the JWT secret, the MQTT password, the metrics
+> token and the repository passwords. restic encrypts the repository: protect its password, and treat
+> every restored file as confidential.
+
+**Not included**, back these up yourself:
+
+- Secrets given by environment variable (`LGB_...`), for example those in the Compose `.env` file.
+- TLS certificates and keys, and the file named by `mqtt.passwordFile`.
+- The Sparkplug store-and-forward queue (`outbox.db`).
+
+Keep the repository URL and password outside the backup: without them, no snapshot can be read.
+
+`backup-tmp` stays on disk between backups, with mode `0700` (files `0600`). It needs as much space as
+the databases and the audit trail together.
 
 ## Safety model: restore to a path, then swap manually
 
@@ -18,16 +44,16 @@ and you can inspect the result before it goes into service.
 
 ## Backup checks and manual commands
 
-Set `historian.retentionDays` above zero and configure `backup.repos` with a repository URL and password stored in protected configuration. Set `backup.interval` for scheduled backups. The Compose example does not configure a backup destination; mount a protected, site-specific copy of its LGB configuration and provision any storage/credentials required by your backend before relying on backups.
+Configure `backup.repos` with a repository URL and password stored in protected configuration. Set `backup.interval` for scheduled backups. The Compose example does not configure a backup destination; mount a protected, site-specific copy of its LGB configuration and provision any storage/credentials required by your backend before relying on backups.
 
-Use the **Backup** UI to trigger a snapshot on a running gateway: click **Trigger backup**, then confirm with **Start backup**. It runs the same steps as the schedule, never at the same time as a scheduled run, and is audited as `backup.trigger`. Use `lgb backup run --config /path/to/lgb.yaml` from an instance with access to the configured data directory and restic; avoid overlapping it with scheduled or UI runs. Confirm the command succeeds and the repository contains a fresh snapshot. Run `lgb backup check --config /path/to/lgb.yaml` to check all configured repositories. For direct restic commands, keep the repository password in a protected file (mode `0600`) and use `RESTIC_PASSWORD_FILE`; do not export or print the password:
+Use the **Backup** UI to trigger a snapshot on a running gateway: click **Trigger backup**, then confirm with **Start backup**. It runs the same steps as the schedule, never at the same time as a scheduled run, and is audited as `backup.trigger`. Use `lgb backup run --config /path/to/lgb.yaml` from an instance with access to the configured data directory and restic. Run it as the user of the gateway, and not at the same time as a scheduled or UI run: they share `backup-tmp`. On a running gateway with a large historian, prefer the UI: the command reads the historian through a second connection, which delays the gateway's writes. Confirm the command succeeds and the repository contains a fresh snapshot. Run `lgb backup check --config /path/to/lgb.yaml` to check all configured repositories. For direct restic commands, keep the repository password in a protected file (mode `0600`) and use `RESTIC_PASSWORD_FILE`; do not export or print the password:
 
 ```bash
 RESTIC_PASSWORD_FILE=/secure/path/restic-password restic -r '<repository URL>' snapshots
 RESTIC_PASSWORD_FILE=/secure/path/restic-password restic -r '<repository URL>' check
 ```
 
-`check` verifies repository integrity; it does not prove the gateway can start from a restored database. Perform a test restore periodically and keep config, user/PLC state, TLS files, and repository credentials in a separate protected backup.
+`check` verifies repository integrity; it does not prove the gateway can start from the restored files. Perform a test restore periodically.
 
 ## Restore from the UI
 
@@ -48,18 +74,84 @@ The API equivalent is `POST /api/backup/restore` with `{"repo": 0, "snapshot_id"
 `GET /api/backup/status`. See [openapi.yaml](api/openapi.yaml).
 
 restic keeps the original absolute path under the destination. A snapshot taken with
-`gateway.dataDir: /data` restores to `<destination>/data/backup-tmp/lgb-snapshot.db`.
+`gateway.dataDir: /data` restores the files to `<destination>/data/backup-tmp/`.
 
-## Put the restored database into service
+## Put the restored files into service
+
+Run these commands in a shell as root (or as the user of the gateway), one at a time, and stop if one
+fails. Set the three paths first:
+
+```bash
+DATA=/var/lib/lgb                                    # dataDir of this host
+CONFIG=/etc/lgb/lgb.yaml                             # configuration file of this host
+RESTORED=/var/lib/lgb-restore/var/lib/lgb/backup-tmp # <destination>/<old dataDir>/backup-tmp
+```
 
 1. Stop the gateway: `systemctl stop lgb` or `docker stop <container>`.
-2. Keep the current database:
-   `mv <dataDir>/lgb.db <dataDir>/lgb.db.pre-restore`. Move `lgb.db-wal` and `lgb.db-shm` too if they
-   exist. A stale WAL must not be replayed onto the restored file.
-3. Copy the restored file into place:
-   `cp <destination>/<dataDir>/backup-tmp/lgb-snapshot.db <dataDir>/lgb.db`.
-4. Give the file to the service user and set mode `0600`. For Compose, use the host `LGB_DATA_DIR` path and ownership `65532:65532` (or the daemon's mapped IDs); for a native install use the account running LGB.
-5. Start the gateway and check `lgb doctor`, the historian view, and application logs. Keep the `.pre-restore` database and restore directory until recovery has been verified; they are your rollback copy. If validation fails, stop LGB, move the failed database aside, restore the saved `.pre-restore` database and any matching WAL/SHM files, then restart and investigate. Do not delete rollback copies until the recovered service is accepted.
+2. Keep a rollback copy of every file that will be replaced, and move the leftovers away with it
+   (`-wal`, `-shm`, `-journal`, `outbox.db*`): they must not be applied to the restored files.
+
+   ```bash
+   mkdir -m 700 "$DATA/pre-restore"
+   cd "$DATA"
+   for f in lgb.db* plcs.db* acl.db* users.db* events.jsonl events-*.jsonl outbox.db*; do
+     if [ -e "$f" ]; then mv "$f" pre-restore/; fi
+   done
+   if [ -e "$CONFIG" ]; then cp -p "$CONFIG" "$CONFIG.pre-restore"; fi
+   ```
+
+3. Copy the restored files. `-p` keeps the modification times, which decide the audit retention.
+
+   ```bash
+   cp -p "$RESTORED"/*.db "$RESTORED"/events*.jsonl "$DATA"/
+   cp -p "$RESTORED"/lgb.yaml "$CONFIG"
+   ```
+
+   Check the restored configuration: `gateway.dataDir`, addresses and file paths must be right for this
+   host.
+4. Set owner and mode. The owner is the user that runs LGB, here `lgb`; for Compose it is `65532:65532`
+   (or the daemon's mapped IDs), on the files in the host `LGB_DATA_DIR`.
+
+   ```bash
+   chown lgb:lgb "$DATA"/*.db "$DATA"/events*.jsonl "$CONFIG"
+   chmod 600 "$DATA"/*.db "$DATA"/events*.jsonl
+   ```
+
+   The gateway must be able to read the configuration file. Give it the owner and mode it had before
+   (`ls -l "$CONFIG.pre-restore"`).
+5. Start the gateway. Sign in, then check `lgb doctor`, the PLCs, the write rules, the users, the audit
+   log, the historian view and the application logs. Keep `pre-restore` and the restore directory until
+   you accept the recovered gateway.
+
+### Roll back
+
+Stop the gateway, then:
+
+```bash
+cd "$DATA"
+mkdir -m 700 failed-restore
+for f in lgb.db* plcs.db* acl.db* users.db* events.jsonl events-*.jsonl outbox.db*; do
+  if [ -e "$f" ]; then mv "$f" failed-restore/; fi
+done
+mv pre-restore/* .
+if [ -e "$CONFIG.pre-restore" ]; then cp -p "$CONFIG.pre-restore" "$CONFIG"; fi
+```
+
+Start the gateway and investigate.
+
+### Snapshots of earlier versions
+
+Earlier versions backed up only the historian, as `backup-tmp/lgb-snapshot.db`. Such a snapshot restores
+only the historian: keep the other files of the host. Stop the gateway, then:
+
+```bash
+mkdir -m 700 "$DATA/pre-restore"
+cd "$DATA"
+for f in lgb.db*; do if [ -e "$f" ]; then mv "$f" pre-restore/; fi; done
+cp -p "$RESTORED"/lgb-snapshot.db "$DATA"/lgb.db
+```
+
+Then set owner and mode of `lgb.db` as above and start the gateway.
 
 ## Restore on another host
 
@@ -67,22 +159,19 @@ Use this to recover after losing a host. The steps assume the old gateway is unr
 
 1. Install LGB on the new host ([deployment](deployment.md)), including the `restic` binary. The Docker
    image ships it.
-2. Restore your saved YAML config and secrets. `backup.repos` must point at the same repository URL with
-   the same password. Do not start the gateway yet if the old host may still be running against the same
-   repository with the same PLCs.
-3. Choose one of the following:
-   - **UI:** start the gateway with an empty `dataDir`, sign in as admin and restore into a directory
-     outside `dataDir`, as above. Then stop the gateway and follow
-     [Put the restored database into service](#put-the-restored-database-into-service).
-   - **CLI:** no running gateway is needed:
+2. Have at hand the repository URL and password, and the items that are not in the snapshot. Do not
+   start the gateway if the old host may still be running with the same PLCs or the same repository.
+3. Restore the snapshot, with one of the following:
+   - **CLI** (no running gateway is needed):
 
      ```bash
-     RESTIC_PASSWORD_FILE=/secure/path/restic-password restic -r <repository URL> snapshots
-     RESTIC_PASSWORD_FILE=/secure/path/restic-password restic -r <repository URL> restore <snapshot-id> --target /var/lib/lgb-restore
+     RESTIC_PASSWORD_FILE=/secure/path/restic-password restic -r '<repository URL>' snapshots
+     RESTIC_PASSWORD_FILE=/secure/path/restic-password restic -r '<repository URL>' restore <snapshot-id> --target /var/lib/lgb-restore
      ```
 
-     Then copy `/var/lib/lgb-restore/<old dataDir>/backup-tmp/lgb-snapshot.db` to `<dataDir>/lgb.db`,
-     and fix its owner and mode.
-4. Start the gateway and check `lgb doctor`, the PLC status page and the historian.
+   - **UI:** start the gateway with a configuration that has `backup.repos`, and an empty `dataDir`. Sign
+     in as admin and [restore](#restore-from-the-ui) into a directory outside `dataDir`.
+4. Follow [Put the restored files into service](#put-the-restored-files-into-service). It replaces the
+   configuration file and, after a UI restore, the new databases of this host.
 5. Keep the scheduled backups pointed at the same repository. `restic snapshots` lists the new host's
    hostname from its first backup on.

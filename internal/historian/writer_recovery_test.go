@@ -71,7 +71,7 @@ func TestWriter_RecoversAfterFailedInsert(t *testing.T) {
 func TestWriter_FailingStoreIsBounded(t *testing.T) {
 	t.Parallel()
 	store, lock := lockStore(t)
-	w := historian.NewWriter(store, historian.WriterOptions{BufferSize: 4, BatchSize: 2, FlushInterval: 10 * time.Millisecond, FlushTimeout: time.Second})
+	w := historian.NewWriter(store, historian.WriterOptions{BufferSize: 4, BatchSize: 2, FlushInterval: 10 * time.Millisecond, FlushTimeout: 10 * time.Second})
 	w.Start(context.Background())
 	unlock := lock()
 	defer unlock()
@@ -89,7 +89,8 @@ func TestWriter_FailingStoreIsBounded(t *testing.T) {
 	if accepted > 6 {
 		t.Errorf("accepted %d samples; want at most 6 (buffer 4 + batch 2)", accepted)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// A write on a locked database waits out the 5 s busy timeout before it fails.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := w.Stop(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Stop = %v; want the final flush error", err)

@@ -7,6 +7,8 @@ import (
 	crand "crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
+	"io"
 	"math"
 	"math/big"
 	"reflect"
@@ -186,7 +188,13 @@ func TestGate_ChannelMustHaveTheConfiguredSecurity(t *testing.T) {
 				}, ua.StatusBadSecurityPolicyRejected},
 			}
 			for name, tc := range refused {
-				wantStatus(t, name+": Dial", h.newClient(tc.opts...).Dial(testContext(t)), tc.want)
+				err := h.newClient(tc.opts...).Dial(testContext(t))
+				// The server sends the status and hangs up. When both have
+				// arrived, gopcua's client reports either one at random.
+				for i := 0; i < 20 && errors.Is(err, io.EOF); i++ {
+					err = h.newClient(tc.opts...).Dial(testContext(t))
+				}
+				wantStatus(t, name+": Dial", err, tc.want)
 			}
 
 			if n := h.sessions(); n != 0 {

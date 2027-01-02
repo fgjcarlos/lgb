@@ -302,9 +302,12 @@ func (c *PahoClient) SetConnectionLost(fn func(error)) {
 
 // Unsubscribe removes the subscription for the given topic filter.
 func (c *PahoClient) Unsubscribe(ctx context.Context, topic string) error {
-	token := c.current().Unsubscribe(topic)
+	client := c.current()
+	var token paho.Token
 	done := make(chan struct{})
 	go func() {
+		// paho can block for 30 s before it returns the token.
+		token = client.Unsubscribe(topic)
 		token.Wait()
 		close(done)
 	}()

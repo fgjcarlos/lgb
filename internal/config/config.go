@@ -154,6 +154,9 @@ type MQTTSection struct {
 	EdgeNodeID            string `koanf:"edgeNodeID"`
 	KeepAlive             string `koanf:"keepAlive"`
 	CleanSession          bool   `koanf:"cleanSession"`
+	// QueueMaxChanges bounds the tag changes kept on disk while the broker is
+	// unreachable (#192); 0 turns the queue off.
+	QueueMaxChanges int `koanf:"queueMaxChanges"`
 }
 
 // MaxRetentionDays bounds every historian retention setting (100 years);
@@ -438,6 +441,9 @@ func (c *Config) Validate() error {
 		if c.MQTT.EdgeNodeID == "" {
 			violations = append(violations, errorf("mqtt.edgeNodeID: must not be empty when mqtt.brokerURL is set: %w", ErrConfigInvalid))
 		}
+	}
+	if n := c.MQTT.QueueMaxChanges; n < 0 {
+		violations = append(violations, errorf("mqtt.queueMaxChanges: must be 0 (no queue) or more, got %d: %w", n, ErrConfigInvalid))
 	}
 	violations = append(violations, validateMQTTSecurity(c.MQTT)...)
 

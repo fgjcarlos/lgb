@@ -137,6 +137,8 @@ type Scheduler struct {
 	paths     []string
 	Every     time.Duration
 	PreBackup func(ctx context.Context) error
+	// PostBackup, when set, runs at the end of every cycle, failed or not.
+	PostBackup func()
 	// OnResult, when set, receives the outcome of every scheduled run.
 	OnResult func(err error)
 
@@ -240,6 +242,9 @@ func (s *Scheduler) end() {
 }
 
 func (s *Scheduler) cycle(ctx context.Context) error {
+	if s.PostBackup != nil {
+		defer s.PostBackup()
+	}
 	if s.PreBackup != nil {
 		if err := s.PreBackup(ctx); err != nil {
 			return fmt.Errorf("pre-backup hook: %w", err)

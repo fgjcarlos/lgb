@@ -46,7 +46,7 @@ jobs:
           go vet -tags "integration e2e" ./...
       - name: go test
         if: steps.gocheck.outputs.has_go == 'true'
-        run: go test ./... -race -count=1
+        run: make test
       - name: make generate
         if: steps.gocheck.outputs.has_go == 'true'
         # Runs protobuf codegen (if .proto files exist) or prints a notice and exits 0.

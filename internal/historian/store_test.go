@@ -3,6 +3,7 @@ package historian_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -136,12 +137,12 @@ func TestStore_VacuumIntoCreatesSnapshot(t *testing.T) {
 		}
 	}()
 
-	path, err := store.VacuumInto(ctx, filepath.Join(dir, "backup-tmp"))
-	if err != nil {
+	path := filepath.Join(dir, "it's a copy.db")
+	if err := store.VacuumInto(ctx, path); err != nil {
 		t.Fatalf("VacuumInto returned error: %v", err)
 	}
-	if filepath.Dir(path) != filepath.Join(dir, "backup-tmp") {
-		t.Fatalf("snapshot path = %q; want under backup-tmp", path)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("no snapshot: %v", err)
 	}
 }
 

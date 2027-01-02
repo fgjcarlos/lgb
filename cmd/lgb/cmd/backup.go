@@ -2,18 +2,22 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/fgjcarlos/lgb/internal/auth"
 	"github.com/fgjcarlos/lgb/internal/backup"
 	"github.com/fgjcarlos/lgb/internal/config"
 	"github.com/fgjcarlos/lgb/internal/datadir"
 	"github.com/fgjcarlos/lgb/internal/historian"
+	"github.com/fgjcarlos/lgb/internal/sqlutil"
 )
 
 // NewBackupCmd returns the backup subcommand with run and check subcommands.
@@ -30,7 +34,13 @@ func NewBackupCmd(d *Deps) *cobra.Command {
 func newBackupRunCmd(d *Deps) *cobra.Command {
 	return &cobra.Command{
 		Use:   "run",
-		Short: "Run an immediate backup of the historian snapshot",
+		Short: "Run an immediate backup of the gateway state",
+		Long: `Back up the historian, PLCs, write rules, users, audit trail and configuration
+file to every configured repository.
+
+The repository then holds password hashes and any secrets written in the
+configuration file. Run it as the user of the gateway. It fails while a
+scheduled or UI backup is running.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runBackupTo(cmd.Context(), d, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
@@ -68,23 +78,17 @@ func runBackupTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("backup: resolve datadir: %w", err)
 	}
-	snapshotDir := filepath.Join(resolvedPath, "backup-tmp")
-
-	if cfg.Historian.RetentionDays > 0 {
-		dbPath := filepath.Join(resolvedPath, "lgb.db")
-		store, err := historian.Open(ctx, dbPath, historian.Options{})
-		if err != nil {
-			return fmt.Errorf("backup: open historian: %w", err)
-		}
-		defer store.Close()
-
-		fmt.Fprintln(stdout, "creating historian snapshot...")
-		snapPath, err := store.VacuumInto(ctx, snapshotDir)
-		if err != nil {
-			return fmt.Errorf("backup: vacuum into: %w", err)
-		}
-		fmt.Fprintf(stdout, "snapshot created: %s\n", snapPath)
+	unlock, err := lockBackup(ctx, resolvedPath)
+	if err != nil {
+		return fmt.Errorf("backup: %w", err)
 	}
+	defer unlock()
+	fmt.Fprintln(stdout, "creating snapshot...")
+	snapshotDir, err := snapshotState(ctx, resolvedPath, d.ConfigPath, nil)
+	if err != nil {
+		return fmt.Errorf("backup: %w", err)
+	}
+	fmt.Fprintf(stdout, "snapshot created: %s\n", snapshotDir)
 
 	repos := configRepos(cfg)
 	mgr := backup.NewManager(nil, repos)
@@ -96,6 +100,70 @@ func runBackupTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "backup complete in %s\n", time.Since(start).Round(time.Millisecond))
 	return nil
+}
+
+// lockBackup keeps the gateway and `lgb backup run` from using backup-tmp at the
+// same time. Hold it until restic has read the snapshot.
+func lockBackup(ctx context.Context, dataDir string) (unlock func(), err error) {
+	path := filepath.Join(dataDir, "backup.lock")
+	unlock, err = sqlutil.Lock(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("lock %s, is another backup running?: %w", path, err)
+	}
+	return unlock, nil
+}
+
+// snapshotState rebuilds <dataDir>/backup-tmp with a consistent copy of the
+// gateway state, under the live names so that a restore is a copy, and returns
+// that directory. The UI, the schedule and `lgb backup run` all go through it.
+// hist, when not nil, snapshots the historian through the server's own handle.
+func snapshotState(ctx context.Context, dataDir, configPath string, hist *historian.Store) (string, error) {
+	configFile, err := os.ReadFile(configPath)
+	if err != nil {
+		return "", fmt.Errorf("read configuration file: %w", err)
+	}
+	// From scratch: nothing of an earlier run reaches the repository.
+	dir := filepath.Join(dataDir, "backup-tmp")
+	// restic does not follow links: it would store only the link.
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if err := os.Remove(dir); err != nil {
+			return "", fmt.Errorf("snapshot: %w", err)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("snapshot: %w", err)
+	}
+	_ = os.Chmod(dir, 0o700) // earlier versions used 0755; a mount may refuse
+	old, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("snapshot: %w", err)
+	}
+	// Only the content: the directory may be a mount point.
+	for _, entry := range old {
+		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+			return "", fmt.Errorf("snapshot: %w", err)
+		}
+	}
+	for _, name := range []string{"lgb.db", "plcs.db", "acl.db", "users.db"} {
+		dst := filepath.Join(dir, name)
+		if name == "lgb.db" && hist != nil {
+			// A second connection would block the writer of a large historian.
+			err = hist.VacuumInto(ctx, dst)
+		} else {
+			err = sqlutil.VacuumFile(ctx, filepath.Join(dataDir, name), dst)
+		}
+		// A database the gateway has not created is left out.
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("snapshot %s: %w", name, err)
+		}
+	}
+	if err := auth.CopyAuditLog(dataDir, dir); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lgb.yaml"), configFile, 0o600); err != nil {
+		return "", fmt.Errorf("snapshot: %w", err)
+	}
+	return dir, nil
 }
 
 func runBackupCheckTo(ctx context.Context, d *Deps, stdout, stderr io.Writer) error {

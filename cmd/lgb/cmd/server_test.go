@@ -1029,8 +1029,13 @@ func TestServerCmd_ScheduledBackupResultReachesServer(t *testing.T) {
 	cfg.Backup.Repos = []config.BackupRepo{{URL: t.TempDir(), Password: "pw", Retention: config.RetentionPolicy{KeepDaily: 1}}}
 
 	logs := &syncBuffer{}
+	configPath := filepath.Join(t.TempDir(), "lgb.yaml") // the backup includes it
+	if err := os.WriteFile(configPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	d := &Deps{
 		Config:           cfg,
+		ConfigPath:       configPath,
 		Logger:           slog.New(slog.NewTextHandler(logs, nil)),
 		UserStoreFactory: seededUserStoreFactory(t),
 	}

@@ -29,6 +29,7 @@ LGB must publish PLC tag data to MQTT brokers using the Sparkplug B specificatio
 - **Accepted**: `paho.mqtt.golang` as an external dependency (pure-Go). `internal/sparkplug` is project-owned code.
 - **Monitor**: paho.mqtt.golang v2 (`github.com/eclipse/paho.golang`) is in development with a cleaner API. Evaluate at `mqtt-sparkplug` change start.
 - **Revisit**: If Sparkplug B payload complexity grows beyond Phase 1 scope, consider adopting an upstream Sparkplug Go library if a pure-Go one emerges.
+- **Store and forward** (#192): DDATA stays at QoS 0 as Sparkplug requires, so a publish alone proves nothing. A change is kept until the broker answers a later UNSUBSCRIBE on the same connection, and is otherwise queued in SQLite and published as historical. Delivery is at least once; see [Sparkplug data during a broker outage](../sparkplug-outages.md).
 
 ## References
 

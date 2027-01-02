@@ -65,11 +65,10 @@ func OpenUserStore(ctx context.Context, path string) (*UserStore, error) {
 			return nil, err
 		}
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sqlutil.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 	s := &UserStore{db: db}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()

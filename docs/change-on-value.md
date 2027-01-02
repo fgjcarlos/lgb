@@ -41,6 +41,12 @@ state resets when it (re)subscribes.
 
 OPC UA is not affected: its clients poll or use their own monitored-item deadbands.
 
+## During a broker outage
+
+The Sparkplug [store-and-forward queue](sparkplug-outages.md) takes only changes,
+even with `changeOnValue.sparkplug` disabled. When it is enabled, the deadbands
+apply to the queued changes too; the heartbeat does not.
+
 ## Heartbeat
 
 With COV a tag that stays constant is never re-sent, so a consumer cannot tell

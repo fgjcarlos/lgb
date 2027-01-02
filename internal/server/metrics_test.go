@@ -84,3 +84,28 @@ func TestMetrics_Access(t *testing.T) {
 		})
 	}
 }
+
+type queueNode struct{ SparkplugNode }
+
+func (queueNode) QueueStats() (int, uint64, bool) { return 7, 3, true }
+
+type noQueueNode struct{ SparkplugNode }
+
+func (noQueueNode) QueueStats() (int, uint64, bool) { return 0, 0, false }
+
+func TestMetrics_MQTTQueue(t *testing.T) {
+	cfg := testutil.MinimalConfig(t)
+	body := scrape(New(cfg, testutil.NewLogger(t), nil, Opts{SpNode: queueNode{}}), "").Body.String()
+	for _, want := range []string{
+		"# TYPE lgb_mqtt_queue_size gauge\n", "lgb_mqtt_queue_size 7\n",
+		"# TYPE lgb_mqtt_queue_discarded_total counter\n", "lgb_mqtt_queue_discarded_total 3\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics lack %q:\n%s", want, body)
+		}
+	}
+	body = scrape(New(cfg, testutil.NewLogger(t), nil, Opts{SpNode: noQueueNode{}}), "").Body.String()
+	if strings.Contains(body, "lgb_mqtt_queue") {
+		t.Errorf("queue metrics without a queue:\n%s", body)
+	}
+}

@@ -1384,8 +1384,9 @@ paths:
     post:
       summary: Trigger an async backup run
       description: >-
-        Admin only. Runs the same cycle as the schedule: a fresh historian
-        snapshot, then a backup to every configured repository. Returns 202
+        Admin only. Runs the same cycle as the schedule: a fresh snapshot of
+        the databases, the audit trail and the configuration file, then a
+        backup to every configured repository. Returns 202
         immediately and audits `backup.trigger`; returns 409 while a backup,
         scheduled or triggered, is running.
       responses:

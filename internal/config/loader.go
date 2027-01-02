@@ -47,6 +47,8 @@ var defaults = map[string]interface{}{
 	// MQTT/Sparkplug defaults (SPK-CFG-2.1).
 	"mqtt.keepAlive":    "30s",
 	"mqtt.cleanSession": true,
+	// Changes kept on disk during a broker outage (#192).
+	"mqtt.queueMaxChanges": 1000000,
 	// Change-on-value per consumer (#60): historian keeps one sample per scan.
 	"changeOnValue.sparkplug": true,
 	"changeOnValue.realtime":  true,
